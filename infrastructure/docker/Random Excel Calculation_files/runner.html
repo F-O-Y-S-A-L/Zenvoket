@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<!-- saved from url=(0063)https://cdn.platform.openai.com/deployments/dil/v15/runner.html -->
+<html lang="en" crxemulator-bridged="" crxemulator="" data-darkreader-mode="dynamic" data-darkreader-scheme="dark" data-darkreader-proxy-injected="true"><head><meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><style class="darkreader darkreader--root-vars" media="screen"></style><style class="darkreader darkreader--variables" media="screen">:root {
+   --darkreader-neutral-background: var(--darkreader-background-ffffff, #1a1a1a);
+   --darkreader-neutral-text: var(--darkreader-text-000000, #e6e6e6);
+   --darkreader-selection-background: var(--darkreader-background-0060d4, #004daa);
+   --darkreader-selection-text: var(--darkreader-text-ffffff, #e8e6e3);
+}</style><style class="darkreader darkreader--inline" media="screen">[data-darkreader-inline-bgcolor] {
+  background-color: var(--darkreader-inline-bgcolor) !important;
+}
+[data-darkreader-inline-bgimage] {
+  background-image: var(--darkreader-inline-bgimage) !important;
+}
+[data-darkreader-inline-border] {
+  border-color: var(--darkreader-inline-border) !important;
+}
+[data-darkreader-inline-border-bottom] {
+  border-bottom-color: var(--darkreader-inline-border-bottom) !important;
+}
+[data-darkreader-inline-border-left] {
+  border-left-color: var(--darkreader-inline-border-left) !important;
+}
+[data-darkreader-inline-border-right] {
+  border-right-color: var(--darkreader-inline-border-right) !important;
+}
+[data-darkreader-inline-border-top] {
+  border-top-color: var(--darkreader-inline-border-top) !important;
+}
+[data-darkreader-inline-boxshadow] {
+  box-shadow: var(--darkreader-inline-boxshadow) !important;
+}
+[data-darkreader-inline-color] {
+  color: var(--darkreader-inline-color) !important;
+}
+[data-darkreader-inline-fill] {
+  fill: var(--darkreader-inline-fill) !important;
+}
+[data-darkreader-inline-stroke] {
+  stroke: var(--darkreader-inline-stroke) !important;
+}
+[data-darkreader-inline-outline] {
+  outline-color: var(--darkreader-inline-outline) !important;
+}
+[data-darkreader-inline-stopcolor] {
+  stop-color: var(--darkreader-inline-stopcolor) !important;
+}
+[data-darkreader-inline-bg] {
+  background: var(--darkreader-inline-bg) !important;
+}
+[data-darkreader-inline-border-short] {
+  border: var(--darkreader-inline-border-short) !important;
+}
+[data-darkreader-inline-border-bottom-short] {
+  border-bottom: var(--darkreader-inline-border-bottom-short) !important;
+}
+[data-darkreader-inline-border-left-short] {
+  border-left: var(--darkreader-inline-border-left-short) !important;
+}
+[data-darkreader-inline-border-right-short] {
+  border-right: var(--darkreader-inline-border-right-short) !important;
+}
+[data-darkreader-inline-border-top-short] {
+  border-top: var(--darkreader-inline-border-top-short) !important;
+}
+[data-darkreader-inline-invert] {
+    filter: invert(100%) hue-rotate(180deg);
+}</style><style class="darkreader darkreader--invert" media="screen">c-wiz div > svg > circle, .jfk-bubble.gtx-bubble, .captcheck_answer_label > input + img, span#closed_text > img[src^="https://www.gstatic.com/images/branding/googlelogo"], span[data-href^="https://www.hcaptcha.com/"] > #icon, img.Wirisformula, a[data-testid="headerMediumLogo"]>svg, .d2l-navigation-link-image-container, .d2l-iframe-loading-container, div.mc-ip-hide[style*="background: rgb(255, 255, 255) !important"], [style*="color: rgb(0, 0, 1) !important;"] {
+    filter: invert(100%) hue-rotate(180deg) contrast(90%) grayscale(100%) !important;
+}</style><style class="darkreader darkreader--text" media="screen"></style><style class="darkreader darkreader--user-agent" media="screen">@layer darkreader {
+html {
+    color-scheme: dark !important;
+}
+iframe {
+    color-scheme: dark !important;
+}
+html, body {
+    border-color: var(--darkreader-border-4c4c4c, #6c6c6c);
+    color: var(--darkreader-text-000000, #e6e6e6);
+}
+a {
+    color: var(--darkreader-text-0040ff, #858585);
+}
+table {
+    border-color: var(--darkreader-border-808080, #5a5a5a);
+}
+mark {
+    color: var(--darkreader-text-000000, #e6e6e6);
+}
+::placeholder {
+    color: var(--darkreader-text-a9a9a9, #acacac);
+}
+input:-webkit-autofill,
+textarea:-webkit-autofill,
+select:-webkit-autofill {
+    background-color: var(--darkreader-background-faffbd, #3e3e3e) !important;
+    color: var(--darkreader-text-000000, #e6e6e6) !important;
+}
+::selection {
+    background-color: var(--darkreader-background-0060d4, #004daa) !important;
+    color: var(--darkreader-text-ffffff, #e8e6e3) !important;
+}
+::-moz-selection {
+    background-color: var(--darkreader-background-0060d4, #004daa) !important;
+    color: var(--darkreader-text-ffffff, #e8e6e3) !important;
+}
+}</style><style class="darkreader darkreader--fallback" media="screen"></style><style class="darkreader darkreader-layers" media="screen">@layer darkreader</style>
+    
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-1jrO9354XvTqYOM/3p4VL6ADhhgTZ3Lp8RE/yCyqGIc=' 'self' https://cdn.platform.openai.com/assets/dil/ 'unsafe-eval'; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; worker-src blob: data:">
+    <script>(() => {
+  const isRunnerModule = (script) =>
+    script.hasAttribute("data-dil-runner-module");
+  let modulePolicyDenied = false;
+  let moduleFailureReported = false;
+  document.addEventListener("securitypolicyviolation", (event) => {
+    if (
+      event.disposition === "enforce" &&
+      (event.effectiveDirective === "script-src" ||
+        event.effectiveDirective === "script-src-elem") &&
+      event.blockedURI ===
+        document.querySelector("script[data-dil-runner-module]")?.src
+    ) {
+      modulePolicyDenied = true;
+    }
+  });
+  const reportModuleError = (event) => {
+    if (
+      moduleFailureReported ||
+      !(event.target instanceof HTMLScriptElement) ||
+      !isRunnerModule(event.target)
+    )
+      return;
+    moduleFailureReported = true;
+    try {
+      const entries = performance.getEntriesByName(
+        event.target.src,
+        "resource",
+      );
+      if (entries.length === 1 && entries[0].responseStatus === 403)
+        modulePolicyDenied = true;
+    } catch {
+      // An opaque or unavailable status does not identify a policy denial.
+    }
+    try {
+      parent.postMessage(
+        {
+          __oaiDilFrame: true,
+          kind: "moduleError",
+          protocolVersion: 15,
+          ...(modulePolicyDenied ? { policyDenied: true } : {}),
+        },
+        "*",
+      );
+    } catch {}
+  };
+  if (
+    new URLSearchParams(location.hash.slice(1)).get("dil-diagnostics") !== "1"
+  ) {
+    addEventListener("error", reportModuleError, true);
+    return;
+  }
+  const documentBootId =
+    typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+  let sequence = 0;
+  const now = performance.now.bind(performance);
+  const timeOriginMs = performance.timeOrigin;
+  const record = (operation, phase, details = {}) => {
+    if (sequence >= 64) return;
+    try {
+      parent.postMessage(
+        {
+          __oaiDilFrame: true,
+          kind: "diagnostic",
+          protocolVersion: 15,
+          record: {
+            realm: "bootstrap",
+            sequence: ++sequence,
+            localTimeMs: now(),
+            timeOriginMs,
+            documentBootId,
+            operation,
+            phase,
+            ...details,
+          },
+        },
+        "*",
+      );
+    } catch {}
+  };
+  const runnerModule = () =>
+    document.querySelector("script[data-dil-runner-module]");
+  const recordDocumentState = () => {
+    const script = runnerModule();
+    const details = {
+      documentReadyState: document.readyState,
+      ...(script
+        ? {
+            moduleEvaluationSupported: script.hasAttribute(
+              "data-dil-evaluation-checkpoint",
+            ),
+          }
+        : {}),
+    };
+    try {
+      const entries = performance.getEntriesByType("navigation");
+      const navigation = entries.length === 1 ? entries[0] : undefined;
+      if (navigation?.responseEnd > 0)
+        details.navigationResponseEndMs = navigation.responseEnd;
+      if (navigation?.domInteractive > 0)
+        details.navigationDomInteractiveMs = navigation.domInteractive;
+    } catch {}
+    record("module_load", "received", {
+      reason: "document_state",
+      ...details,
+    });
+  };
+  let evaluationObserved = false;
+  Object.defineProperty(window, "__oaiDilBootstrap", {
+    value: Object.freeze({
+      documentBootId,
+      moduleEvaluationStarted() {
+        if (evaluationObserved) return;
+        evaluationObserved = true;
+        record("module_load", "begin", { reason: "bundle_evaluation" });
+        recordDocumentState();
+        recordModuleResource(runnerModule());
+      },
+    }),
+  });
+  let completedModuleResource;
+  let resourceObserver;
+  const recordModuleResource = (script) => {
+    if (!script || !isRunnerModule(script)) return;
+    try {
+      const candidates = performance
+        .getEntriesByName(script.src, "resource")
+        // The preload scanner can start this document's module request before
+        // the inline bootstrap runs. The resource timeline is document-local.
+        .filter((entry) => entry.startTime <= now());
+      const timing = candidates.length === 1 ? candidates[0] : undefined;
+      const details = {
+        resourceArtifactId: /^runner-([A-Za-z0-9_-]{8,64})\.js$/.exec(
+          new URL(script.src).pathname.split("/").at(-1) ?? "",
+        )?.[1],
+        resourceStartMs: timing?.startTime,
+        resourceEndMs: timing?.responseEnd,
+        // Zero, including for a known 200 response, is not an HTTP failure.
+        ...(timing?.responseStatus >= 100 && timing.responseStatus <= 599
+          ? { httpStatus: timing.responseStatus }
+          : {
+              reason: timing
+                ? "status_unavailable"
+                : candidates.length > 1
+                  ? "timing_ambiguous"
+                  : "timing_missing",
+            }),
+      };
+      record("module_resource", "received", details);
+      if (
+        timing?.responseEnd > 0 &&
+        timing.responseEnd >= timing.startTime &&
+        !completedModuleResource
+      ) {
+        completedModuleResource = true;
+        // A later missing timing lookup must not erase positive completion.
+        record("module_resource", "returned", details);
+        resourceObserver?.disconnect();
+      }
+    } catch {
+      record("module_resource", "ignored", { reason: "timing_unavailable" });
+    }
+  };
+  record("observer_bootstrap", "returned", { hidden: document.hidden });
+  recordDocumentState();
+  document.addEventListener("readystatechange", recordDocumentState);
+  try {
+    resourceObserver = new PerformanceObserver((list) => {
+      const script = runnerModule();
+      if (
+        script &&
+        list.getEntries().some((entry) => entry.name === script.src)
+      )
+        recordModuleResource(script);
+    });
+    resourceObserver.observe({ type: "resource", buffered: true });
+  } catch {
+    // Existing load/probe lookups still work without PerformanceObserver.
+  }
+  addEventListener("pagehide", () => resourceObserver?.disconnect());
+  let probes = 0;
+  const probeTimers = new Set();
+  const cancelProbeTimers = () => {
+    for (const timer of probeTimers) clearTimeout(timer);
+    probeTimers.clear();
+  };
+  addEventListener("pagehide", cancelProbeTimers);
+  document.addEventListener("freeze", cancelProbeTimers);
+  addEventListener("message", (event) => {
+    const message = event.data;
+    if (
+      event.source === parent &&
+      message &&
+      typeof message === "object" &&
+      message.__oaiDilFrame === true &&
+      message.kind === "diagnosticProbe" &&
+      message.protocolVersion === 15 &&
+      typeof message.requestId === "string" &&
+      message.requestId.length <= 128 &&
+      probes++ < 4
+    ) {
+      record("frame_probe", "received", {
+        requestId: message.requestId,
+        hidden: document.hidden,
+      });
+      recordDocumentState();
+      // Inspect the original request even when neither script load nor error fired.
+      recordModuleResource(runnerModule());
+      const startedAtMs = now();
+      const timer = setTimeout(() => {
+        probeTimers.delete(timer);
+        record("event_loop", "fired", {
+          requestId: message.requestId,
+          budgetMs: 0,
+          elapsedMs: now() - startedAtMs,
+          hidden: document.hidden,
+        });
+      }, 0);
+      probeTimers.add(timer);
+    }
+  });
+  const isNativeError = Error.isError;
+  const getPrototypeOf = Object.getPrototypeOf;
+  const nativeErrorNames = new Map([
+    [Error.prototype, "Error"],
+    [TypeError.prototype, "TypeError"],
+    [RangeError.prototype, "RangeError"],
+    [SyntaxError.prototype, "SyntaxError"],
+    [ReferenceError.prototype, "ReferenceError"],
+    [URIError.prototype, "URIError"],
+    [EvalError.prototype, "EvalError"],
+  ]);
+  if (typeof AggregateError !== "undefined")
+    nativeErrorNames.set(AggregateError.prototype, "AggregateError");
+  let moduleExceptionRecorded = false;
+  addEventListener(
+    "error",
+    (event) => {
+      const script =
+        event.target instanceof HTMLScriptElement ? event.target : null;
+      const resource = script !== null;
+      if (
+        !moduleExceptionRecorded &&
+        event instanceof ErrorEvent &&
+        event.filename &&
+        event.filename === runnerModule()?.src
+      ) {
+        moduleExceptionRecorded = true;
+        let name = "unknown";
+        try {
+          // A native brand check avoids invoking thrown Proxy traps/getters.
+          if (isNativeError?.(event.error))
+            name = nativeErrorNames.get(getPrototypeOf(event.error)) ?? name;
+        } catch {}
+        const locations = [];
+        if (
+          Number.isSafeInteger(event.lineno) &&
+          event.lineno > 0 &&
+          event.lineno < 10_000_000 &&
+          Number.isSafeInteger(event.colno) &&
+          event.colno >= 0 &&
+          event.colno < 10_000_000
+        )
+          locations.push({ line: event.lineno, column: event.colno });
+        record("module_load", "reported_error", {
+          reason: "runner_module_exception",
+          fault: { name, locations, stackUnavailable: locations.length === 0 },
+        });
+      }
+      record(resource ? "module_load" : "error", "reported_error", {
+        reason: script
+          ? isRunnerModule(script)
+            ? "runner_module_script_error"
+            : "other_script_error"
+          : "uncaught_error",
+      });
+      if (script) recordModuleResource(script);
+      reportModuleError(event);
+    },
+    true,
+  );
+  addEventListener("unhandledrejection", () => {
+    record("error", "reported_error", { reason: "unhandled_rejection" });
+  });
+  document.addEventListener("securitypolicyviolation", (event) => {
+    const directive = event.effectiveDirective;
+    const operation =
+      directive === "script-src" || directive === "script-src-elem"
+        ? "module_load"
+        : directive === "worker-src"
+          ? "worker_create"
+          : "error";
+    const runnerModule = document.querySelector(
+      "script[data-dil-runner-module]",
+    );
+    const blocked = event.blockedURI;
+    record(operation, "reported_error", {
+      reason: "csp_violation",
+      cspDirective: [
+        "script-src",
+        "script-src-elem",
+        "script-src-attr",
+        "worker-src",
+      ].includes(directive)
+        ? directive
+        : "other",
+      cspDisposition: event.disposition,
+      // Keep URLs local. Cross-origin reports can redact the path, so a missing
+      // exact match does not prove that a different resource was blocked.
+      cspResource:
+        blocked && runnerModule?.src === blocked
+          ? "runner_module"
+          : blocked === "inline"
+            ? "inline"
+            : blocked === "eval" || blocked === "wasm-eval"
+              ? "eval"
+              : "unknown",
+    });
+  });
+  document.addEventListener(
+    "load",
+    (event) => {
+      if (
+        event.target instanceof HTMLScriptElement &&
+        isRunnerModule(event.target)
+      ) {
+        record("module_load", "returned");
+        recordModuleResource(event.target);
+      }
+    },
+    true,
+  );
+  document.addEventListener("visibilitychange", () => {
+    record("visibility", "received", { hidden: document.hidden });
+  });
+  for (const name of ["pagehide", "pageshow"]) {
+    addEventListener(name, (event) =>
+      record(name, "received", {
+        hidden: document.hidden,
+        persisted: event.persisted,
+      }),
+    );
+  }
+  for (const name of ["freeze", "resume"]) {
+    document.addEventListener(name, () =>
+      record(name, "received", { hidden: document.hidden }),
+    );
+  }
+})();
+</script>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DIL Runner</title>
+    <script type="module" crossorigin="" src="./runner-5Y86U5Vz.js.download" data-dil-runner-module="" data-dil-evaluation-checkpoint=""></script>
+  <meta name="darkreader" content="ccbfb22a649b4edf95768046c6506a27"><style class="darkreader darkreader--override" media="screen">c-wiz div {
+    --action-items-action-item-background-color: var(--darkreader-neutral-background) !important;
+}
+.jfk-bubble.gtx-bubble {
+    background-color: white !important;
+}
+.vimvixen-hint {
+    background-color: var(--darkreader-background-ffd76e, #4c4c4c) !important;
+    border-color: var(--darkreader-background-c59d00, #7c7c7c) !important;
+    color: var(--darkreader-text-302505, #d4d4d4) !important;
+}
+#vimvixen-console-frame {
+    color-scheme: light !important;
+}
+::placeholder {
+    opacity: 0.5 !important;
+}
+#edge-translate-panel-body,
+.MuiTypography-body1,
+.nfe-quote-text {
+    color: var(--darkreader-neutral-text) !important;
+}
+gr-main-header {
+    background-color: var(--darkreader-background-add8e6, #404040) !important;
+}
+.tou-z65h9k,
+.tou-mignzq,
+.tou-1b6i2ox,
+.tou-lnqlqk {
+    background-color: var(--darkreader-neutral-background) !important;
+}
+.tou-75mvi {
+    background-color: var(--darkreader-background-cfecf5, #323232) !important;
+}
+.tou-ta9e87,
+.tou-1w3fhi0,
+.tou-1b8t2us,
+.tou-py7lfi,
+.tou-1lpmd9d,
+.tou-1frrtv8,
+.tou-17ezmgn {
+    background-color: var(--darkreader-background-f5f5f5, #202020) !important;
+}
+.tou-uknfeu {
+    background-color: var(--darkreader-background-faedda, #2e2e2e) !important;
+}
+.tou-6i3zyv {
+    background-color: var(--darkreader-background-85c3d8, #525252) !important;
+}
+div.mermaid-viewer-control-panel .btn {
+    background-color: var(--darkreader-neutral-background);
+    fill: var(--darkreader-neutral-text);
+}
+svg g rect.er {
+    fill: var(--darkreader-neutral-background) !important;
+}
+svg g rect.er.entityBox {
+    fill: var(--darkreader-neutral-background) !important;
+}
+svg g rect.er.attributeBoxOdd {
+    fill: var(--darkreader-neutral-background) !important;
+}
+svg g rect.er.attributeBoxEven {
+    fill: var(--darkreader-selection-background);
+    fill-opacity: 0.8 !important;
+}
+svg rect.er.relationshipLabelBox {
+    fill: var(--darkreader-neutral-background) !important;
+}
+svg g g.nodes rect,
+svg g g.nodes polygon {
+    fill: var(--darkreader-neutral-background) !important;
+}
+svg g rect.task {
+    fill: var(--darkreader-selection-background) !important;
+}
+svg line.messageLine0,
+svg line.messageLine1 {
+    stroke: var(--darkreader-neutral-text) !important;
+}
+div.mermaid .actor {
+    fill: var(--darkreader-neutral-background) !important;
+}
+mitid-authenticators-code-app > .code-app-container {
+    background-color: white !important;
+    padding-top: 1rem;
+}
+iframe#unpaywall[src$="unpaywall.html"] {
+    color-scheme: light !important;
+}
+select {
+    --darkreader-bg--form-control-background-color: rgba(22, 22, 22, 0) !important;
+}
+body#tumblr {
+    --darkreader-bg--secondary-accent: 31, 32, 34 !important;
+    --darkreader-bg--white: 23, 23, 23 !important;
+    --darkreader-text--black: 228, 224, 218 !important;
+}
+:host {
+    --d2l-border-color: var(--darkreader-bg--d2l-color-gypsum) !important;
+    --d2l-button-icon-background-color-hover: var(--darkreader-bg--d2l-color-gypsum) !important;
+    --d2l-color-ferrite: var(--darkreader-neutral-text) !important;
+    --d2l-color-sylvite: var(--darkreader-bg--d2l-color-sylvite) !important;
+    --d2l-dropdown-background-color: var(--darkreader-neutral-background) !important;
+    --d2l-dropdown-border-color: var(--darkreader-border--d2l-color-mica) !important;
+    --d2l-input-backgroud-color: var(--darkreader-neutral-background) !important;
+    --d2l-menu-border-color: var(--darkreader-bg--d2l-color-gypsum) !important;
+    --d2l-tooltip-background-color: var(--darkreader-neutral-background) !important;
+    --d2l-tooltip-border-color: var(--darkreader-bg--d2l-color-gypsum) !important;
+}
+:host([_floating]) .d2l-floating-buttons-container {
+    background-color: var(--darkreader-neutral-background) !important;
+    border-top-color: var(--darkreader-border--d2l-color-mica) !important;
+    opacity: 0.88 !important;
+}
+d2l-card {
+    background: var(--darkreader-neutral-background) !important;
+    border-color: var(--darkreader-border--d2l-color-gypsum) !important;
+}
+d2l-dropdown-content > div,
+d2l-menu-item {
+    background-color: var(--darkreader-neutral-background) !important;
+    border-radius: 10px !important;
+}
+d2l-empty-state-simple {
+    border-color: var(--darkreader-bg--d2l-color-gypsum) !important;
+}
+.d2l-button-filter > ul > li > a.vui-button {
+    border-color: var(--darkreader-border--d2l-color-mica) !important;
+}
+.d2l-label-text:has(.d2l-button-subtle-content):hover,
+.d2l-label-text:has(.d2l-button-subtle-content):focus,
+.d2l-label-text:has(.d2l-button-subtle-content):active {
+    background-color: var(--darkreader-bg--d2l-color-gypsum) !important;
+}
+.d2l-navigation-centerer {
+    color: inherit !important;
+}
+.d2l-tabs-layout {
+    border-color: var(--darkreader-border--d2l-color-gypsum) !important;
+}
+.d2l-input,
+.d2l-calendar-date,
+.d2l-htmleditor-container {
+    background-color: var(--darkreader-neutral-background) !important;
+}
+.d2l-collapsible-panel {
+    border: 1px solid var(--darkreader-border--d2l-color-mica) !important;
+    border-radius: 0.4rem !important;
+}
+.d2l-collapsible-panel-divider {
+    border-bottom: 1px solid var(--darkreader-border--d2l-color-mica) !important;
+}
+.d2l-w2d-flex {
+    border-bottom: 2px solid var(--darkreader-border--d2l-color-mica) !important;
+}
+.d2l-collapsible-panel scrolled,
+.d2l-collapsible-panel-header,
+.d2l-w2d-collection-fixed {
+    background-color: var(--darkreader-neutral-background) !important;
+}
+.d2l-loading-spinner-bg {
+    fill: var(--darkreader-bg--d2l-color-gypsum) !important;
+}
+.d2l-loading-spinner-bg-stroke {
+    stroke: var(--darkreader-border--d2l-color-mica) !important;
+}
+.d2l-loading-spinner-wrapper svg path,
+.d2l-loading-spinner-wrapper svg circle {
+    fill: var(--darkreader-neutral-background) !important;
+}
+.d2l-twopanelselector-side.d2l-twopanelselector-side-sep {
+    background: var(--darkreader-bg--d2l-color-mica) !important;
+}
+.d2l-le-TreeAccordionItem-anchor::before {
+    background: var(--darkreader-bg--d2l-color-corundum) !important;
+}
+table[class|="moz-header"] {
+    background: none;
+}
+*[style*="color: rgba(0,0,0,"]:not([style*="color: rgba(0,0,0,0)"]),
+*[style*="color: rgba(0, 0, 0,"]:not([style*="color: rgba(0, 0, 0, 0)"]),
+*[style*="color:#000"]:not(.cell-input > span),
+*[style*="color:black"]:not(.cell-input > span),
+*[style*="color:#282828"]:not(.cell-input > span),
+*[style*="color:#444"]:not(.cell-input > span),
+*[style*="color: #222222"]:not(.cell-input > span) {
+    color: var(--darkreader-neutral-text) !important;
+}
+*[style*="background:#fff"],
+*[style*="background-color:#fff"],
+*[style*="background: #fff"],
+*[style*="background: rgb(255, 255, 255)"] {
+    background: var(--darkreader-neutral-background) !important;
+}
+*[bgcolor="#F5F5F5"],
+*[style*="background-color: #F5F5F5"] {
+    background: var(--darkreader-background-f5f5f5, #202020) !important;
+}
+*[style*="background: #e6e6e6"] {
+    background: var(--darkreader-background-e6e6e6, #292929) !important;
+}
+body[style*="background: rgb(255, 255, 255) !important"] *:not(a),
+.body[style*="background-color: rgb(254, 254, 254) !important"] *:not(a) {
+    background-color: var(--darkreader-neutral-background) !important;
+}
+div[style*="www.gstatic.com/android/"] {
+    background: none !important;
+}
+*[style*="background:#f9f9f9"] {
+    background: var(--darkreader-background-f9f9f9, #1d1d1d) !important;
+}
+body.mediawiki.skin-vector #mw-page-base {
+    background-image: none !important;
+}
+.overflow-hidden .spinning-bg,
+.overflow-hidden .solid-bg {
+    background: transparent !important;
+}
+*[style*="color: rgb(0,0,0) !imoprtant"][style*="--darkreader-inline-color"],
+*[style*="color: rgb(0, 0, 0) !important"][style*="--darkreader-inline-color"] {
+    -webkit-text-fill-color: var(--darkreader-inline-color) !important;
+}
+[class*="v-col--cols"] {
+    --v-col-is-grow:  !important;
+}
+.border-b {
+    border-bottom-style: var(--tw-border-style) !important;
+}
+td[background="https://services.google.com/fh/files/emails/bg_grey.png"] {
+    background-image: none !important;
+}
+embed[type="application/pdf"][src="about:blank"] { filter: invert(100%) contrast(90%); }</style></head>
+  <body>
+  <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6224b0a7ca5d977',t:'MTc5NTk2MjQ0Ng=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6224b0a7ca5d977',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script>
+
+</body></html>

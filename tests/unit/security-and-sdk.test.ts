@@ -1,0 +1,259 @@
+import { EventEmitter } from 'node:events';
+import dns from 'node:dns/promises';
+import http from 'node:http';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  decryptSigningSecret,
+  encryptSigningSecret,
+  generateApiKey,
+  hashApiKey,
+  signWebhookPayload,
+  verifyWebhookSignature,
+} from '../../apps/legacy-express/server/crypto.ts';
+import {
+  isBlockedIp,
+  sendPinnedWebhookRequest,
+  SsrfBlockedError,
+  validateWebhookUrlStatic,
+} from '../../apps/legacy-express/server/ssrf.ts';
+import { computeBackoffMs, redactHeaders } from '../../apps/legacy-express/server/delivery-engine.ts';
+import { constructEvent, WebhookVerificationError } from '../../packages/sdk-node/src/index.ts';
+
+describe('Cryptography, Encryption & Official Verification SDK', () => {
+  it('encrypts and decrypts signing secrets with AES-256-GCM and supports key versioning', () => {
+    const raw = 'whsec_test_secret_1234567890';
+    const encV1 = encryptSigningSecret(raw, 'v1');
+    expect(encV1.ciphertext).not.toContain(raw);
+    expect(encV1.keyVersion).toBe('v1');
+    expect(decryptSigningSecret(encV1)).toBe(raw);
+
+    const encV2 = encryptSigningSecret(raw, 'v2');
+    expect(encV2.keyVersion).toBe('v2');
+    expect(decryptSigningSecret(encV2)).toBe(raw);
+  });
+
+  it('never stores raw API keys in hashes and hashes consistently with server pepper', () => {
+    const { rawKey, keyPrefix, keyHash } = generateApiKey();
+    expect(rawKey.startsWith('hr_live_')).toBe(true);
+    expect(keyPrefix).toBe(rawKey.slice(0, 15));
+    expect(keyHash).not.toContain(rawKey);
+    expect(hashApiKey(rawKey)).toBe(keyHash);
+  });
+
+  it('signs canonical webhook payload and verifies via @hookrelay/sdk-node including secret rotation & replay window', () => {
+    const currentSecret = 'whsec_current_abc';
+    const oldSecret = 'whsec_old_xyz';
+    const eventId = 'evt_12345';
+    const eventType = 'order.created';
+    const rawBody = JSON.stringify({ id: eventId, type: eventType, createdAt: '2026-11-28T00:00:00Z', data: { amount: 1500 } });
+    const ts = Math.floor(Date.now() / 1000);
+
+    const sig = signWebhookPayload({
+      secret: currentSecret,
+      previousSecret: oldSecret,
+      timestamp: ts,
+      eventId,
+      eventType,
+      rawBody,
+    });
+
+    const headers = {
+      'x-hookrelay-event-id': eventId,
+      'x-hookrelay-event-type': eventType,
+      'x-hookrelay-timestamp': String(ts),
+      'x-hookrelay-signature': sig,
+    };
+
+    // Verifies with current secret
+    const evt = constructEvent({ rawBody, headers, secrets: [currentSecret], toleranceSeconds: 300 });
+    expect(evt.id).toBe(eventId);
+
+    // Verifies with previous secret during rotation grace window
+    const evtPrev = constructEvent({ rawBody, headers, secrets: [oldSecret], toleranceSeconds: 300 });
+    expect(evtPrev.type).toBe(eventType);
+
+    // Rejects tampered payload
+    expect(() =>
+      constructEvent({ rawBody: rawBody + ' ', headers, secrets: [currentSecret], toleranceSeconds: 300 })
+    ).toThrow(WebhookVerificationError);
+
+    // Rejects stale replay outside tolerance window
+    expect(() =>
+      constructEvent({
+        rawBody,
+        headers,
+        secrets: [currentSecret],
+        toleranceSeconds: 300,
+        nowSeconds: ts + 600,
+      })
+    ).toThrow(WebhookVerificationError);
+
+    // Server helper matches
+    expect(
+      verifyWebhookSignature({
+        secrets: [currentSecret],
+        signatureHeader: sig,
+        timestampHeader: String(ts),
+        eventId,
+        eventType,
+        rawBody,
+      }).valid
+    ).toBe(true);
+  });
+});
+
+describe('SSRF Protection & Header Redaction', () => {
+  it('blocks localhost, IPv4 private/metadata ranges, IPv6 loopback/ULA/mapped-IPv4, credentials, and restricted ports', () => {
+    const blockedUrls = [
+      'https://localhost/webhook',
+      'https://127.0.0.1/webhook',
+      'https://169.254.169.254/latest/meta-data/',
+      'https://10.0.0.5/hook',
+      'https://172.16.4.12/hook',
+      'https://192.168.1.10/hook',
+      'https://[::1]/hook',
+      'https://[::ffff:127.0.0.1]/hook',
+      'https://[fc00::1]/hook',
+      'https://[fe80::1]/hook',
+      'https://user:pass@example.com/hook',
+      'https://example.com:6379/hook',
+      'https://example.com:27017/hook',
+      'http://example.com/hook', // HTTP disallowed by default
+      'ftp://example.com/hook',
+      'https://metadata.google.internal/computeMetadata/v1/',
+    ];
+
+    for (const url of blockedUrls) {
+      expect(() => validateWebhookUrlStatic(url, { allowHttp: false })).toThrow(SsrfBlockedError);
+    }
+
+    expect(isBlockedIp('::ffff:7f00:1')).toBe(true);
+    expect(isBlockedIp('224.0.0.1')).toBe(true);
+    expect(isBlockedIp('8.8.8.8')).toBe(false);
+    expect(() => validateWebhookUrlStatic('https://webhooks.stripe.com/events')).not.toThrow();
+  });
+
+  it('rejects HTTP 3xx redirects during pinned outbound webhook delivery', async () => {
+    const lookupSpy = vi
+      .spyOn(dns, 'lookup')
+      .mockResolvedValue([{ address: '93.184.216.34', family: 4 }] as never);
+    const reqSpy = vi.spyOn(http, 'request').mockImplementation(((_opts: unknown, cb?: (res: http.IncomingMessage) => void) => {
+      const fakeReq = new EventEmitter() as http.ClientRequest;
+      fakeReq.write = () => true;
+      fakeReq.end = () => {
+        const fakeRes = new EventEmitter() as http.IncomingMessage;
+        fakeRes.statusCode = 302;
+        fakeRes.headers = { location: 'http://169.254.169.254/latest/meta-data/' };
+        fakeRes.resume = () => fakeRes;
+        if (cb) cb(fakeRes);
+        return fakeReq;
+      };
+      return fakeReq;
+    }) as never);
+
+    try {
+      await expect(
+        sendPinnedWebhookRequest({
+          url: 'http://webhooks.example.com/hook',
+          body: '{"ping":true}',
+          headers: { 'Content-Type': 'application/json' },
+          timeoutMs: 2000,
+          allowHttp: true,
+        })
+      ).rejects.toThrow(/redirect blocked by SSRF policy/i);
+    } finally {
+      lookupSpy.mockRestore();
+      reqSpy.mockRestore();
+    }
+  });
+
+  it('redacts sensitive authorization and cookie headers from attempt history', () => {
+    const redacted = redactHeaders({
+      Authorization: 'Bearer secret-jwt',
+      Cookie: 'session=abc',
+      'X-API-Key': 'hr_live_123',
+      'Content-Type': 'application/json',
+    });
+    expect(redacted.Authorization).toBe('[REDACTED]');
+    expect(redacted.Cookie).toBe('[REDACTED]');
+    expect(redacted['X-API-Key']).toBe('[REDACTED]');
+    expect(redacted['Content-Type']).toBe('application/json');
+  });
+
+  it('computes exponential backoff with bounded jitter', () => {
+    const d1 = computeBackoffMs(1, 1000, 60000);
+    const d3 = computeBackoffMs(3, 1000, 60000);
+    expect(d1).toBeGreaterThanOrEqual(1000);
+    expect(d3).toBeGreaterThanOrEqual(4000);
+    expect(d3).toBeLessThanOrEqual(60000);
+  });
+
+  it('enforces shared IPv6 restricted ranges, config trust proxy parsing, and production secret rules', async () => {
+    const { isRestrictedIpAddress, assertSafeDestinationUrl } = await import('../../packages/shared/src/index.ts');
+    const { loadConfig, parseTrustProxySetting } = await import('../../packages/config/src/index.ts');
+
+    expect(isRestrictedIpAddress('2001:db8::1')).toBe(true);
+    expect(isRestrictedIpAddress('64:ff9b::1')).toBe(true);
+    expect(isRestrictedIpAddress('100::1')).toBe(true);
+    await expect(assertSafeDestinationUrl('https://[2001:db8::1]/hook', false)).rejects.toThrow();
+    await expect(assertSafeDestinationUrl('https://93.184.216.34/hook', false)).resolves.toMatchObject({
+      pinnedIp: '93.184.216.34',
+      family: 4,
+    });
+
+    expect(parseTrustProxySetting(undefined)).toBe(false);
+    expect(parseTrustProxySetting('0')).toBe(false);
+    expect(parseTrustProxySetting('1')).toBe(1);
+    expect(parseTrustProxySetting('true')).toBe(true);
+
+    const devA = loadConfig({ NODE_ENV: 'development' });
+    const devB = loadConfig({ NODE_ENV: 'development' });
+    expect(devA.jwtAccessSecret.length).toBeGreaterThanOrEqual(32);
+    expect(devA.jwtAccessSecret).toBe(devB.jwtAccessSecret);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'production',
+        MONGODB_URI: 'mongodb://localhost:27017/hookrelay',
+        REDIS_URL: 'redis://localhost:6379',
+        JWT_ACCESS_SECRET: 'short',
+      })
+    ).toThrow(/at least 16 characters/i);
+  });
+
+  it('generates 6-digit numeric OTPs, hashes them with HMAC, and renders safe branded verification emails', async () => {
+    const { generateNumericOtp, hashRegistrationOtp, verifyRegistrationOtp } = await import(
+      '../../apps/legacy-express/server/crypto.ts'
+    );
+    const { renderRegistrationOtpEmail } = await import('../../apps/legacy-express/server/email.ts');
+
+    const codes = new Set<string>();
+    for (let i = 0; i < 20; i += 1) {
+      const otp = generateNumericOtp(6);
+      expect(otp).toMatch(/^\d{6}$/);
+      codes.add(otp);
+    }
+    expect(codes.size).toBeGreaterThan(1);
+
+    const sampleOtp = '042918';
+    const otpHash = hashRegistrationOtp('Alice@Example.com', sampleOtp);
+    expect(otpHash).not.toContain(sampleOtp);
+    expect(otpHash).toHaveLength(64);
+    expect(verifyRegistrationOtp('alice@example.com', sampleOtp, otpHash)).toBe(true);
+    expect(verifyRegistrationOtp('alice@example.com', '042919', otpHash)).toBe(false);
+    expect(verifyRegistrationOtp('bob@example.com', sampleOtp, otpHash)).toBe(false);
+
+    const rendered = renderRegistrationOtpEmail({
+      name: 'Alice <script>alert(1)</script>',
+      otp: sampleOtp,
+      expiryMinutes: 10,
+    });
+    expect(rendered.subject).toContain('HookRelay');
+    expect(rendered.html).toContain(sampleOtp);
+    expect(rendered.html).toContain('Expires in 10 minutes');
+    expect(rendered.html).toContain('Do not share this code');
+    expect(rendered.html).not.toContain('<script>');
+    expect(rendered.text).toContain(sampleOtp);
+    expect(rendered.text).toContain('10 minutes');
+  });
+});

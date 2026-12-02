@@ -1,0 +1,19 @@
+FROM node:22-alpine AS builder
+WORKDIR /app
+COPY package.json tsconfig.base.json ./
+COPY packages/config/package.json packages/config/
+COPY apps/outbox-dispatcher/package.json apps/outbox-dispatcher/
+RUN npm install --workspaces --include-workspace-root
+COPY packages/config/ packages/config/
+COPY apps/outbox-dispatcher/ apps/outbox-dispatcher/
+RUN npm --workspace=@hookrelay/config run build && npm --workspace=@hookrelay/outbox-dispatcher run build
+
+FROM node:22-alpine AS runner
+WORKDIR /app
+RUN addgroup -S hookrelay && adduser -S hookrelay -G hookrelay
+USER hookrelay
+COPY --from=builder /app/node_modules ./node_modules
+COPY --from=builder /app/packages ./packages
+COPY --from=builder /app/apps/outbox-dispatcher/dist ./apps/outbox-dispatcher/dist
+EXPOSE 4002
+CMD ["node", "apps/outbox-dispatcher/dist/main.js"]

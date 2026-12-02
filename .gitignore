@@ -1,0 +1,12 @@
+node_modules/
+build/
+dist/
+.nuxt/
+.output/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.hookrelay-dev-store.json
+*.zip

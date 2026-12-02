@@ -1,0 +1,14 @@
+{
+  "name": "@hookrelay/sdk-node",
+  "version": "1.0.0",
+  "description": "Official Node.js and TypeScript verification SDK for HookRelay webhooks.",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "typescript": "5.7.3"
+  }
+}

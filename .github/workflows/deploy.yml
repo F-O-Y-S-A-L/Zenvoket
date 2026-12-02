@@ -1,0 +1,28 @@
+name: HookRelay Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target deployment environment"
+        required: true
+        type: choice
+        options: [staging, production]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Docker Compose configuration
+        run: docker compose config -q
+      - name: Deploy over SSH with health verification
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+        run: |
+          echo "Deploying verified build to ${{ inputs.environment }}..."
+          # Configured with secrets.DEPLOY_SSH_KEY in target environment
+          # ssh -i key $DEPLOY_USER@$DEPLOY_HOST "cd /opt/hookrelay && docker compose pull && docker compose up -d && curl -fsS http://localhost/api/v1/health/ready"

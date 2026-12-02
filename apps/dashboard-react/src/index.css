@@ -1,0 +1,98 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+    --hr-bg: #FAFAFA;
+    --hr-sidebar: #F4F4F5;
+    --hr-card: #FFFFFF;
+    --hr-elevated: #F4F4F5;
+    --hr-border: #E4E4E7;
+    --hr-text: #09090B;
+    --hr-text-secondary: #52525B;
+    --hr-text-muted: #71717A;
+    --hr-accent: #8B5CF6;
+    --hr-accent-hover: #7C3AED;
+  }
+
+  .dark {
+    --hr-bg: #09090B;
+    --hr-sidebar: #101014;
+    --hr-card: #15151A;
+    --hr-elevated: #1C1C22;
+    --hr-border: #27272A;
+    --hr-text: #FAFAFA;
+    --hr-text-secondary: #A1A1AA;
+    --hr-text-muted: #71717A;
+    --hr-accent: #8B5CF6;
+    --hr-accent-hover: #7C3AED;
+  }
+
+  html {
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--hr-bg);
+    color: var(--hr-text);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #8B5CF6;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle custom scrollbars matching dark charcoal surfaces */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(113, 113, 122, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(113, 113, 122, 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
