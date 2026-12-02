@@ -1,6 +1,0 @@
-{
-  "summary":  "Architectural and UX implementation plan for HookRelay: a full-stack webhook infrastructure platform combining a runnable port-3000 preview with the complete NestJS, Nuxt 3, BullMQ, MongoDB replica set, Docker Compose, SDK, testing, and documentation monorepo.",
-  "updatedAt":  "2026-11-29T07:41:13.665969129Z",
-  "requestFeedback":  true,
-  "userFacing":  true
-}
