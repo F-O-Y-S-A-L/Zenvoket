@@ -1,33 +1,4 @@
 services:
-  mongodb:
-    image: mongo:7.0
-    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
-    volumes:
-      - mongodb_data:/data/db
-    networks:
-      - hookrelay_internal
-    healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-    restart: unless-stopped
-
-  mongo-init:
-    image: mongo:7.0
-    depends_on:
-      mongodb:
-        condition: service_healthy
-    networks:
-      - hookrelay_internal
-    entrypoint:
-      - bash
-      - -c
-      - |
-        mongosh --host mongodb:27017 --eval "
-        try { rs.status(); } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'mongodb:27017' }] }); }
-        "
-    restart: "no"
 
   redis:
     image: redis:7.4-alpine
@@ -35,7 +6,7 @@ services:
     volumes:
       - redis_data:/data
     networks:
-      - hookrelay_internal
+      - zenvoket_internal
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -52,15 +23,12 @@ services:
     environment:
       PORT: 4000
       TRUST_PROXY: "1"
-      MONGODB_URI: mongodb://mongodb:27017/hookrelay?replicaSet=rs0
       REDIS_URL: redis://redis:6379
     depends_on:
-      mongo-init:
-        condition: service_completed_successfully
       redis:
         condition: service_healthy
     networks:
-      - hookrelay_internal
+      - zenvoket_internal
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:4000/api/v1/health"]
       interval: 15s
@@ -75,15 +43,12 @@ services:
     env_file:
       - .env
     environment:
-      MONGODB_URI: mongodb://mongodb:27017/hookrelay?replicaSet=rs0
       REDIS_URL: redis://redis:6379
     depends_on:
-      mongo-init:
-        condition: service_completed_successfully
       redis:
         condition: service_healthy
     networks:
-      - hookrelay_internal
+      - zenvoket_internal
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:4002/"]
       interval: 15s
@@ -98,16 +63,13 @@ services:
     env_file:
       - .env
     environment:
-      MONGODB_URI: mongodb://mongodb:27017/hookrelay?replicaSet=rs0
       REDIS_URL: redis://redis:6379
     depends_on:
-      mongo-init:
-        condition: service_completed_successfully
       redis:
         condition: service_healthy
     networks:
-      - hookrelay_internal
-      - hookrelay_egress
+      - zenvoket_internal
+      - zenvoket_egress
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:4001/"]
       interval: 15s
@@ -125,7 +87,7 @@ services:
       api:
         condition: service_healthy
     networks:
-      - hookrelay_internal
+      - zenvoket_internal
     restart: unless-stopped
 
   nginx:
@@ -139,18 +101,17 @@ services:
       - api
       - dashboard
     networks:
-      - hookrelay_internal
-      - hookrelay_ingress
+      - zenvoket_internal
+      - zenvoket_ingress
     restart: unless-stopped
 
 volumes:
-  mongodb_data:
   redis_data:
 
 networks:
-  hookrelay_internal:
+  zenvoket_internal:
     internal: true
-  hookrelay_ingress:
+  zenvoket_ingress:
     driver: bridge
-  hookrelay_egress:
+  zenvoket_egress:
     driver: bridge

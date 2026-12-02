@@ -31,7 +31,7 @@
 </template>
 
 <script setup lang="ts">
-const api = useHookRelayApi();
+const api = usezenvoketApi();
 const auth = useAuthStore();
 const overview = ref<{
   successRatePercent: number;

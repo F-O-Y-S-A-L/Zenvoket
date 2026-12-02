@@ -45,28 +45,10 @@ import type {
 
 type DateRangeOption = "all" | "24h" | "7d" | "30d";
 
-const dateRangeOptions: { value: DateRangeOption; label: string }[] = [
-  { value: "24h", label: "24 hours" },
-  { value: "7d", label: "7 days" },
-  { value: "30d", label: "30 days" },
-];
-
-function isWithinRange(date: string, range: DateRangeOption): boolean {
-  const timestamp = new Date(date).getTime();
-
-  if (Number.isNaN(timestamp)) return false;
-
-  const now = Date.now();
-
-  const durations: Record<Exclude<DateRangeOption, "all">, number> = {
-    "24h": 24 * 60 * 60 * 1000,
-    "7d": 7 * 24 * 60 * 60 * 1000,
-    "30d": 30 * 24 * 60 * 60 * 1000,
-  };
-
+function isWithinRange(iso: string, range: DateRangeOption): boolean {
   if (range === "all") return true;
-
-  return timestamp >= now - durations[range] && timestamp <= now;
+  const hours = range === "24h" ? 24 : range === "7d" ? 24 * 7 : 24 * 30;
+  return Date.now() - new Date(iso).getTime() <= hours * 60 * 60 * 1000;
 }
 
 export function EventsExplorerView({
@@ -310,10 +292,24 @@ export function EventsExplorerView({
           <option value="partial_failure">Partial Failure</option>
           <option value="failed">Failed</option>
         </select>
-        <SegmentedControl<DateRangeOption>
-          options={dateRangeOptions}
+        <SegmentedControl
           value={dateRange}
-          onChange={setDateRange}
+          onChange={(value) => {
+            if (
+              value === "all" ||
+              value === "24h" ||
+              value === "7d" ||
+              value === "30d"
+            ) {
+              setDateRange(value);
+            }
+          }}
+          options={[
+            { value: "all", label: "All" },
+            { value: "24h", label: "24h" },
+            { value: "7d", label: "7d" },
+            { value: "30d", label: "30d" },
+          ]}
         />
       </div>
 
@@ -730,9 +726,18 @@ export function DeliveriesListView({
           <option value="dlq">DLQ</option>
           <option value="cancelled">Cancelled</option>
         </select>
-        <SegmentedControl<DateRangeOption>
+        <SegmentedControl
           value={dateRange}
-          onChange={setDateRange}
+          onChange={(value) => {
+            if (
+              value === "all" ||
+              value === "24h" ||
+              value === "7d" ||
+              value === "30d"
+            ) {
+              setDateRange(value);
+            }
+          }}
           options={[
             { value: "all", label: "All" },
             { value: "24h", label: "24h" },

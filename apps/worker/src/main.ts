@@ -5,18 +5,18 @@ import { Queue, Worker, type Job } from 'bullmq';
 import Redis from 'ioredis';
 import mongoose, { Schema } from 'mongoose';
 import pino from 'pino';
-import { loadConfig } from '@hookrelay/config';
+import { loadConfig } from '@zenvoket/config';
 import {
   assertSafeDestinationUrl,
   decryptSecret,
-  HOOKRELAY_HEADERS,
+  zenvoket_HEADERS,
   signWebhook,
   SsrfValidationError,
   type EncryptedSecret,
-} from '@hookrelay/shared';
+} from '@zenvoket/shared';
 
 const cfg = loadConfig();
-const logger = pino({ name: 'hookrelay-worker' });
+const logger = pino({ name: 'zenvoket-worker' });
 
 const SENSITIVE_HEADER_KEYS = new Set([
   'authorization',
@@ -207,10 +207,10 @@ async function sendPinnedPost(urlStr: string, body: string, headers: Record<stri
 async function main() {
   await mongoose.connect(cfg.mongodbUri, { dbName: cfg.mongodbDbName });
   const redis = new Redis(cfg.redisUrl, { maxRetriesPerRequest: null });
-  const dlqQueue = new Queue('hookrelay-dlq', { connection: redis });
+  const dlqQueue = new Queue('zenvoket-dlq', { connection: redis });
 
   const worker = new Worker(
-    'hookrelay-deliveries',
+    'zenvoket-deliveries',
     async (job: Job<{ deliveryId: string; workspaceId: string }>) => {
       const del = (await DeliveryModel.findOne({ id: job.data.deliveryId }).lean()) as
         | {
@@ -304,12 +304,12 @@ async function main() {
 
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
-        'User-Agent': 'HookRelay-Delivery/1.0',
-        [HOOKRELAY_HEADERS.EVENT_ID]: event.id,
-        [HOOKRELAY_HEADERS.EVENT_TYPE]: event.type,
-        [HOOKRELAY_HEADERS.TIMESTAMP]: String(ts),
-        [HOOKRELAY_HEADERS.SIGNATURE]: signature,
-        [HOOKRELAY_HEADERS.DELIVERY_ID]: del.id,
+        'User-Agent': 'zenvoket-Delivery/1.0',
+        [zenvoket_HEADERS.EVENT_ID]: event.id,
+        [zenvoket_HEADERS.EVENT_TYPE]: event.type,
+        [zenvoket_HEADERS.TIMESTAMP]: String(ts),
+        [zenvoket_HEADERS.SIGNATURE]: signature,
+        [zenvoket_HEADERS.DELIVERY_ID]: del.id,
       };
 
       const start = Date.now();
@@ -467,7 +467,7 @@ async function main() {
     res.end(
       JSON.stringify({
         status: healthy ? 'ok' : 'degraded',
-        service: 'hookrelay-worker',
+        service: 'zenvoket-worker',
         database: dbReady,
         redis: redisReady,
       })

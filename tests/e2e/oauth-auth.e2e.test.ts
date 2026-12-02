@@ -2,18 +2,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import request from 'supertest';
 
 process.env.NODE_ENV = 'test';
-process.env.HOOKRELAY_DISABLE_DISK_STORE = 'true';
+process.env.zenvoket_DISABLE_DISK_STORE = 'true';
 process.env.WEBHOOK_MAX_ATTEMPTS = '2';
 
-import { createApiApp } from '../../apps/legacy-express/server/app.ts';
-import { deliveryEngine } from '../../apps/legacy-express/server/delivery-engine.ts';
+import {
+  createNestTestingApp,
+  type NestTestingHandle,
+} from '../../apps/api/src/app.bootstrap.ts';
 import {
   clearCapturedEmailsForTesting,
   getCapturedEmailsForTesting,
-} from '../../apps/legacy-express/server/email.ts';
-import { oauthService } from '../../apps/legacy-express/server/oauth.ts';
-import { rateLimiter } from '../../apps/legacy-express/server/rate-limiter.ts';
-import { store } from '../../apps/legacy-express/server/store.ts';
+} from '../../apps/api/src/infrastructure/mail/email.service.ts';
 
 interface OAuthHtmlPayload {
   type: string;
@@ -34,7 +33,10 @@ function extractOAuthPayloadFromHtml(html: string): OAuthHtmlPayload {
 }
 
 describe('Google & GitHub OAuth Authentication E2E', () => {
-  const app = createApiApp();
+  let nest: NestTestingHandle;
+  let app: NestTestingHandle['httpApp'];
+  let oauthService: NestTestingHandle['oauthService'];
+
   const prevEnv = {
     GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
@@ -43,15 +45,16 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
   };
 
   beforeAll(async () => {
-    await store.init();
-    await rateLimiter.init();
-    await deliveryEngine.init();
+    nest = await createNestTestingApp();
+    app = nest.httpApp;
+    oauthService = nest.oauthService;
   });
 
   beforeEach(() => {
     oauthService.resetForTesting();
-    deliveryEngine.resetForTesting();
-    store.resetForTesting();
+    nest.deliveryEngine.resetForTesting();
+    nest.rateLimiter.resetForTesting();
+    nest.db.resetForTesting();
     clearCapturedEmailsForTesting();
     process.env.GOOGLE_CLIENT_ID = 'test-google-client-id';
     process.env.GOOGLE_CLIENT_SECRET = 'test-google-client-secret';
@@ -61,10 +64,11 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
 
   afterEach(() => {
     oauthService.resetForTesting();
-    deliveryEngine.resetForTesting();
+    nest.deliveryEngine.resetForTesting();
   });
 
-  afterAll(() => {
+  afterAll(async () => {
+    await nest.close();
     const restore = (key: keyof typeof prevEnv) => {
       if (prevEnv[key] === undefined) delete process.env[key];
       else process.env[key] = prevEnv[key];
@@ -107,7 +111,7 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
         return {
           provider: 'google',
           providerUserId: 'google-sub-1001',
-          email: 'google.dev@hookrelay.dev',
+          email: 'google.dev@zenvoket.dev',
           name: 'Ada Lovelace',
           emailVerified: true,
         };
@@ -142,7 +146,7 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
     expect(setCookies.some((c) => c.startsWith('hr_refresh_token='))).toBe(true);
 
     const htmlPayload = extractOAuthPayloadFromHtml(cbRes.text);
-    expect(htmlPayload.type).toBe('HOOKRELAY_OAUTH_RESULT');
+    expect(htmlPayload.type).toBe('zenvoket_OAUTH_RESULT');
     expect(htmlPayload.ok).toBe(true);
     expect(htmlPayload.provider).toBe('google');
     expect(htmlPayload.exchangeCode).toBeTruthy();
@@ -153,7 +157,7 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
       .expect(200);
 
     expect(exchangeRes.body.isNewUser).toBe(true);
-    expect(exchangeRes.body.user.email).toBe('google.dev@hookrelay.dev');
+    expect(exchangeRes.body.user.email).toBe('google.dev@zenvoket.dev');
     expect(exchangeRes.body.user.name).toBe('Ada Lovelace');
     expect(exchangeRes.body.user.emailVerified).toBe(true);
     expect(exchangeRes.body.accessToken).toBeTruthy();
@@ -187,7 +191,7 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
     // OAuth-only user cannot authenticate with arbitrary password or change-password without setting one
     await request(app)
       .post('/api/v1/auth/login')
-      .send({ email: 'google.dev@hookrelay.dev', password: 'Password123!' })
+      .send({ email: 'google.dev@zenvoket.dev', password: 'Password123!' })
       .expect(401);
     await request(app)
       .post('/api/v1/auth/change-password')
@@ -223,7 +227,7 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
         return {
           provider: 'github',
           providerUserId: '987654',
-          email: 'octocat@hookrelay.dev',
+          email: 'octocat@zenvoket.dev',
           name: 'Mona Octocat',
           emailVerified: true,
         };
@@ -251,7 +255,7 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
       .expect(200);
 
     expect(exchangeRes.body.isNewUser).toBe(true);
-    expect(exchangeRes.body.user.email).toBe('octocat@hookrelay.dev');
+    expect(exchangeRes.body.user.email).toBe('octocat@zenvoket.dev');
     expect(exchangeRes.body.user.emailVerified).toBe(true);
     expect(exchangeRes.body.defaultWorkspace).toMatchObject({
       name: "Mona Octocat's Workspace",
@@ -262,15 +266,15 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
   it('links OAuth login to an existing OTP-verified email/password account and preserves password login', async () => {
     await request(app)
       .post('/api/v1/auth/register')
-      .send({ name: 'Grace Hopper', email: 'grace@hookrelay.dev', password: 'Password123!' })
+      .send({ name: 'Grace Hopper', email: 'grace@zenvoket.dev', password: 'Password123!' })
       .expect(202);
-    const emails = getCapturedEmailsForTesting('grace@hookrelay.dev');
+    const emails = getCapturedEmailsForTesting('grace@zenvoket.dev');
     const otpMatch = emails[0].text.match(/\b(\d{6})\b/);
     expect(otpMatch?.[1]).toMatch(/^\d{6}$/);
 
     const verifyRes = await request(app)
       .post('/api/v1/auth/verify-otp')
-      .send({ email: 'grace@hookrelay.dev', otp: otpMatch![1] })
+      .send({ email: 'grace@zenvoket.dev', otp: otpMatch![1] })
       .expect(201);
 
     oauthService.setAdapterForTesting({
@@ -278,7 +282,7 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
         return {
           provider: 'github',
           providerUserId: 'gh-grace-1',
-          email: 'grace@hookrelay.dev',
+          email: 'grace@zenvoket.dev',
           name: 'Grace Hopper',
           emailVerified: true,
         };
@@ -305,7 +309,7 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
     // Existing email/password login still works
     await request(app)
       .post('/api/v1/auth/login')
-      .send({ email: 'grace@hookrelay.dev', password: 'Password123!' })
+      .send({ email: 'grace@zenvoket.dev', password: 'Password123!' })
       .expect(200);
   });
 
@@ -346,7 +350,7 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
         return {
           provider: 'google',
           providerUserId: 'sub-unverified',
-          email: 'unverified@hookrelay.dev',
+          email: 'unverified@zenvoket.dev',
           name: 'Unverified User',
           emailVerified: false,
         };

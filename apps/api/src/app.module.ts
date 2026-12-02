@@ -1,45 +1,44 @@
-import { Module } from '@nestjs/common';
-import { MongooseModule } from '@nestjs/mongoose';
-import { LoggerModule } from 'nestjs-pino';
-import { loadConfig } from '@hookrelay/config';
-import { HealthController } from './health/health.controller.js';
+import { type MiddlewareConsumer, Module, type NestModule } from '@nestjs/common';
+import { CommonModule } from './common/common.module.js';
+import { RequestContextMiddleware } from './common/middleware/request-context.middleware.js';
+import { AppConfigModule } from './config/app-config.module.js';
+import { HealthModule } from './health/health.module.js';
+import { DatabaseModule } from './infrastructure/database/database.module.js';
+import { MailModule } from './infrastructure/mail/mail.module.js';
+import { QueuesModule } from './infrastructure/queues/queues.module.js';
+import { RateLimitModule } from './infrastructure/rate-limit/rate-limit.module.js';
+import { AnalyticsModule } from './modules/analytics/analytics.module.js';
 import { AuthModule } from './modules/auth/auth.module.js';
-import { WorkspacesModule } from './modules/workspaces/workspaces.module.js';
+import { DeliveriesModule } from './modules/deliveries/deliveries.module.js';
 import { EndpointsModule } from './modules/endpoints/endpoints.module.js';
 import { EventsModule } from './modules/events/events.module.js';
-import { DeliveriesModule } from './modules/deliveries/deliveries.module.js';
-import { AnalyticsModule } from './modules/analytics/analytics.module.js';
+import { OAuthModule } from './modules/oauth/oauth.module.js';
+import { SystemModule } from './modules/system/system.module.js';
+import { TestReceiverModule } from './modules/test-receiver/test-receiver.module.js';
+import { WorkspacesModule } from './modules/workspaces/workspaces.module.js';
 
 @Module({
   imports: [
-    LoggerModule.forRootAsync({
-      useFactory: () => {
-        const cfg = loadConfig();
-        return {
-          pinoHttp: {
-            level: cfg.nodeEnv === 'production' ? 'info' : 'debug',
-            redact: ['req.headers.authorization', 'req.headers.cookie', 'req.headers["x-api-key"]'],
-          },
-        };
-      },
-    }),
-    MongooseModule.forRootAsync({
-      useFactory: () => {
-        const cfg = loadConfig();
-        return {
-          uri: cfg.mongodbUri,
-          dbName: cfg.mongodbDbName,
-          maxPoolSize: 20,
-        };
-      },
-    }),
+    AppConfigModule,
+    CommonModule,
+    DatabaseModule,
+    RateLimitModule,
+    MailModule,
+    QueuesModule,
+    HealthModule,
     AuthModule,
+    OAuthModule,
     WorkspacesModule,
     EndpointsModule,
     EventsModule,
     DeliveriesModule,
     AnalyticsModule,
+    TestReceiverModule,
+    SystemModule,
   ],
-  controllers: [HealthController],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(RequestContextMiddleware).forRoutes('*');
+  }
+}

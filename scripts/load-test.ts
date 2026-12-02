@@ -1,12 +1,12 @@
-// Reproducible load-test script for HookRelay event ingestion throughput
-const BASE_URL = process.env.HOOKRELAY_URL || 'http://localhost:3000';
-const API_KEY = process.env.HOOKRELAY_API_KEY || '';
+// Reproducible load-test script for zenvoket event ingestion throughput
+const BASE_URL = process.env.zenvoket_URL || 'http://localhost:3000';
+const API_KEY = process.env.zenvoket_API_KEY || '';
 const TOTAL_REQUESTS = Number(process.env.LOAD_TOTAL || 200);
 const CONCURRENCY = Number(process.env.LOAD_CONCURRENCY || 20);
 
 async function main() {
   if (!API_KEY) {
-    console.error('Set HOOKRELAY_API_KEY before running load test.');
+    console.error('Set zenvoket_API_KEY before running load test.');
     process.exit(1);
   }
   const latencies: number[] = [];

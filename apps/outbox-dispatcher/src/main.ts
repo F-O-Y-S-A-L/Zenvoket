@@ -4,10 +4,10 @@ import { Queue } from 'bullmq';
 import Redis from 'ioredis';
 import mongoose, { Schema } from 'mongoose';
 import pino from 'pino';
-import { loadConfig } from '@hookrelay/config';
+import { loadConfig } from '@zenvoket/config';
 
 const cfg = loadConfig();
-const logger = pino({ name: 'hookrelay-outbox-dispatcher' });
+const logger = pino({ name: 'zenvoket-outbox-dispatcher' });
 const instanceId = `outbox_${crypto.randomBytes(4).toString('hex')}`;
 
 const OutboxModel = mongoose.model(
@@ -36,11 +36,12 @@ const DeliveryModel = mongoose.model(
     { strict: false, timestamps: true }
   )
 );
+const WorkspaceModel = mongoose.model('Workspace', new Schema({ id: String }, { strict: false }));
 
 async function main() {
   await mongoose.connect(cfg.mongodbUri, { dbName: cfg.mongodbDbName });
   const redis = new Redis(cfg.redisUrl, { maxRetriesPerRequest: null });
-  const queue = new Queue('hookrelay-deliveries', {
+  const queue = new Queue('zenvoket-deliveries', {
     connection: redis,
     defaultJobOptions: { attempts: cfg.maxAttempts, backoff: { type: 'exponential', delay: 1500 } },
   });
@@ -55,9 +56,14 @@ async function main() {
           { $or: [{ status: 'pending' }, { status: 'claimed', lockedAt: { $lt: staleBefore } }] },
           { $set: { status: 'claimed', lockOwner: instanceId, lockedAt: new Date().toISOString() }, $inc: { attempts: 1 } },
           { sort: { createdAt: 1 }, new: true }
-        ).lean()) as { id: string; deliveryId: string; payload: Record<string, unknown> } | null;
+        ).lean()) as { id: string; workspaceId: string; deliveryId: string; payload: Record<string, unknown> } | null;
         if (!rec) break;
         try {
+          const ws = await WorkspaceModel.findOne({ id: rec.workspaceId }, { id: 1 }).lean();
+          if (!ws) {
+            await OutboxModel.deleteOne({ id: rec.id });
+            continue;
+          }
           await queue.add('deliver', rec.payload, { jobId: `${rec.deliveryId}_${rec.id}` });
           await OutboxModel.updateOne(
             { id: rec.id },
@@ -87,6 +93,8 @@ async function main() {
         .lean()) as Array<{ id: string; workspaceId: string; eventId: string; endpointId: string; attemptCount?: number }>;
 
       for (const del of stuck) {
+        const ws = await WorkspaceModel.findOne({ id: del.workspaceId }, { id: 1 }).lean();
+        if (!ws) continue;
         const activeOutbox = await OutboxModel.findOne({
           deliveryId: del.id,
           status: { $in: ['pending', 'claimed'] },
@@ -114,7 +122,7 @@ async function main() {
     res.end(
       JSON.stringify({
         status: healthy ? 'ok' : 'degraded',
-        service: 'hookrelay-outbox-dispatcher',
+        service: 'zenvoket-outbox-dispatcher',
         instanceId,
         database: dbReady,
         redis: redisReady,

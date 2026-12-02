@@ -1,7 +1,7 @@
 {
-  "name": "@hookrelay/sdk-node",
+  "name": "@zenvoket/sdk-node",
   "version": "1.0.0",
-  "description": "Official Node.js and TypeScript verification SDK for HookRelay webhooks.",
+  "description": "Official Node.js and TypeScript verification SDK for zenvoket webhooks.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {

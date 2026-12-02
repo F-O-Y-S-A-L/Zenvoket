@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import {
   apiRequest,
+  apiUrl,
   restoreSessionOnBoot,
   setActiveWorkspaceId,
   setAuthTokens,
@@ -197,10 +198,11 @@ export default function App() {
   const handleAuthSuccess = async (authedUser: User, initialWorkspaces?: Workspace[]) => {
     setPendingVerification(null);
     setUser(authedUser);
-    if (initialWorkspaces && initialWorkspaces.length > 0) {
-      setWorkspaces(initialWorkspaces);
-      setLocalWorkspaceId(initialWorkspaces[0].id);
-      setActiveWorkspaceId(initialWorkspaces[0].id);
+    const validWorkspaces = (initialWorkspaces || []).filter((w): w is Workspace => Boolean(w && w.id));
+    if (validWorkspaces.length > 0) {
+      setWorkspaces(validWorkspaces);
+      setLocalWorkspaceId(validWorkspaces[0].id);
+      setActiveWorkspaceId(validWorkspaces[0].id);
     } else {
       await loadUserAndWorkspaces();
     }
@@ -234,7 +236,7 @@ export default function App() {
       <div className="min-h-screen bg-[#FAFAFA] dark:bg-[#09090B] flex items-center justify-center">
         <div className="flex items-center gap-3 text-sm font-mono text-[#71717A] dark:text-[#A1A1AA]">
           <span className="w-2 h-2 rounded-xs bg-[#8B5CF6]" />
-          <span>Loading HookRelay...</span>
+          <span>Loading zenvoket...</span>
         </div>
       </div>
     );
@@ -410,7 +412,7 @@ export default function App() {
                 HR
               </span>
               <span className="text-sm font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA] font-display">
-                HookRelay
+                zenvoket
               </span>
             </button>
 
@@ -571,7 +573,7 @@ export default function App() {
             </button>
 
             <a
-              href="/api/v1/system/export-zip"
+              href={apiUrl('/system/export-zip')}
               title={sidebarCollapsed ? 'Download ZIP Bundle' : undefined}
               className={`w-full flex items-center ${
                 sidebarCollapsed ? 'lg:justify-center lg:px-0 px-2.5' : 'px-2.5'

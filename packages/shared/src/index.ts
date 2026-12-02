@@ -2,12 +2,12 @@ import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import net from 'node:net';
 
-export const HOOKRELAY_HEADERS = {
-  EVENT_ID: 'X-HookRelay-Event-Id',
-  EVENT_TYPE: 'X-HookRelay-Event-Type',
-  TIMESTAMP: 'X-HookRelay-Timestamp',
-  SIGNATURE: 'X-HookRelay-Signature',
-  DELIVERY_ID: 'X-HookRelay-Delivery-Id',
+export const zenvoket_HEADERS = {
+  EVENT_ID: 'X-zenvoket-Event-Id',
+  EVENT_TYPE: 'X-zenvoket-Event-Type',
+  TIMESTAMP: 'X-zenvoket-Timestamp',
+  SIGNATURE: 'X-zenvoket-Signature',
+  DELIVERY_ID: 'X-zenvoket-Delivery-Id',
 } as const;
 
 export type WorkspaceRole = 'Owner' | 'Admin' | 'Developer' | 'Viewer';
@@ -29,7 +29,7 @@ export interface EncryptedSecret {
 }
 
 export function encryptSecret(plaintext: string, masterKey: string, keyVersion = 'v1'): EncryptedSecret {
-  const key = crypto.createHmac('sha256', masterKey).update(`hookrelay-enc-${keyVersion}`).digest();
+  const key = crypto.createHmac('sha256', masterKey).update(`zenvoket-enc-${keyVersion}`).digest();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
   const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
@@ -42,7 +42,7 @@ export function encryptSecret(plaintext: string, masterKey: string, keyVersion =
 }
 
 export function decryptSecret(encrypted: EncryptedSecret, masterKey: string): string {
-  const key = crypto.createHmac('sha256', masterKey).update(`hookrelay-enc-${encrypted.keyVersion}`).digest();
+  const key = crypto.createHmac('sha256', masterKey).update(`zenvoket-enc-${encrypted.keyVersion}`).digest();
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(encrypted.iv, 'base64'));
   decipher.setAuthTag(Buffer.from(encrypted.authTag, 'base64'));
   return Buffer.concat([

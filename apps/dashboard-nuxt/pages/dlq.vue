@@ -42,7 +42,7 @@ interface DlqRow {
   lastError?: string;
 }
 
-const api = useHookRelayApi();
+const api = usezenvoketApi();
 const auth = useAuthStore();
 const items = ref<DlqRow[]>([]);
 const error = ref<string | null>(null);

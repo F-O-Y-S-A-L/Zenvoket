@@ -8,5 +8,4 @@ coverage/
 *.log
 .env*
 !.env.example
-.hookrelay-dev-store.json
 *.zip

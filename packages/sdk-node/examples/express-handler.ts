@@ -4,14 +4,14 @@ import { constructEvent, WebhookVerificationError } from '../src/index.js';
 const app = express();
 const processedEventIds = new Set<string>();
 
-app.post('/webhooks/hookrelay', express.raw({ type: 'application/json' }), (req, res) => {
+app.post('/webhooks/zenvoket', express.raw({ type: 'application/json' }), (req, res) => {
   try {
     const event = constructEvent({
       rawBody: req.body as Buffer,
       headers: req.headers,
       secrets: [
-        process.env.HOOKRELAY_SIGNING_SECRET || '',
-        process.env.HOOKRELAY_PREVIOUS_SECRET || '',
+        process.env.zenvoket_SIGNING_SECRET || '',
+        process.env.zenvoket_PREVIOUS_SECRET || '',
       ].filter(Boolean),
       toleranceSeconds: 300,
     });

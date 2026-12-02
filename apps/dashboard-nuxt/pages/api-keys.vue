@@ -57,7 +57,7 @@ interface KeyRow {
   revokedAt: string | null;
 }
 
-const api = useHookRelayApi();
+const api = usezenvoketApi();
 const auth = useAuthStore();
 const keys = ref<KeyRow[]>([]);
 const name = ref('');

@@ -1,4 +1,4 @@
-name: HookRelay Deploy
+name: zenvoket Deploy
 
 on:
   workflow_dispatch:
@@ -25,4 +25,4 @@ jobs:
         run: |
           echo "Deploying verified build to ${{ inputs.environment }}..."
           # Configured with secrets.DEPLOY_SSH_KEY in target environment
-          # ssh -i key $DEPLOY_USER@$DEPLOY_HOST "cd /opt/hookrelay && docker compose pull && docker compose up -d && curl -fsS http://localhost/api/v1/health/ready"
+          # ssh -i key $DEPLOY_USER@$DEPLOY_HOST "cd /opt/zenvoket && docker compose pull && docker compose up -d && curl -fsS http://localhost/api/v1/health/ready"

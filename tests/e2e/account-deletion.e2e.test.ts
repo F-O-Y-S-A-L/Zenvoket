@@ -2,18 +2,18 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import request from 'supertest';
 
 process.env.NODE_ENV = 'test';
-process.env.HOOKRELAY_DISABLE_DISK_STORE = 'true';
+process.env.zenvoket_DISABLE_DISK_STORE = 'true';
 process.env.WEBHOOK_MAX_ATTEMPTS = '3';
 
-import { accountDeletionService } from '../../apps/legacy-express/server/account-deletion.ts';
-import { createApiApp } from '../../apps/legacy-express/server/app.ts';
-import { deliveryEngine } from '../../apps/legacy-express/server/delivery-engine.ts';
+import {
+  createNestTestingApp,
+  type NestTestingHandle,
+} from '../../apps/api/src/app.bootstrap.ts';
+import type { DatabaseService } from '../../apps/api/src/infrastructure/database/database.service.ts';
 import {
   clearCapturedEmailsForTesting,
   getCapturedEmailsForTesting,
-} from '../../apps/legacy-express/server/email.ts';
-import { rateLimiter } from '../../apps/legacy-express/server/rate-limiter.ts';
-import { store } from '../../apps/legacy-express/server/store.ts';
+} from '../../apps/api/src/infrastructure/mail/email.service.ts';
 
 async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -52,7 +52,7 @@ interface VerifiedSession {
 }
 
 async function registerAndVerifyUser(
-  app: ReturnType<typeof createApiApp>,
+  app: NestTestingHandle['httpApp'],
   input: { name: string; email: string; password: string }
 ): Promise<VerifiedSession> {
   await request(app).post('/api/v1/auth/register').send(input).expect(202);
@@ -71,24 +71,33 @@ async function registerAndVerifyUser(
   };
 }
 
-function assertAllPresenceCountsZero(report: Awaited<ReturnType<typeof store.inspectUserDataPresenceForTesting>>): void {
+function assertAllPresenceCountsZero(
+  report: Awaited<ReturnType<DatabaseService['inspectUserDataPresenceForTesting']>>
+): void {
   for (const [collection, count] of Object.entries(report)) {
     expect(count, `Expected zero leftover records in ${collection}`).toBe(0);
   }
 }
 
 describe('Permanent Account Deletion System E2E', () => {
-  const app = createApiApp();
+  let nest: NestTestingHandle;
+  let app: NestTestingHandle['httpApp'];
+  let store: NestTestingHandle['db'];
+  let deliveryEngine: NestTestingHandle['deliveryEngine'];
+  let accountDeletionService: NestTestingHandle['accountDeletionService'];
 
   beforeAll(async () => {
-    await store.init();
-    await rateLimiter.init();
-    await deliveryEngine.init();
+    nest = await createNestTestingApp();
+    app = nest.httpApp;
+    store = nest.db;
+    deliveryEngine = nest.deliveryEngine;
+    accountDeletionService = nest.accountDeletionService;
   });
 
   beforeEach(() => {
     accountDeletionService.resetForTesting();
     deliveryEngine.resetForTesting();
+    nest.rateLimiter.resetForTesting();
     store.resetForTesting();
     clearCapturedEmailsForTesting();
   });
@@ -99,9 +108,7 @@ describe('Permanent Account Deletion System E2E', () => {
   });
 
   afterAll(async () => {
-    await deliveryEngine.close();
-    await rateLimiter.close();
-    await store.close();
+    await nest.close();
   });
 
   it('supports preflight inspection, DELETE /auth/account, and POST /auth/account/delete', async () => {

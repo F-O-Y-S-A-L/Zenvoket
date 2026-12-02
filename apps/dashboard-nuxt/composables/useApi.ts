@@ -1,6 +1,7 @@
+import { $fetch } from "ofetch";
 let refreshInFlight: Promise<boolean> | null = null;
 
-export function useHookRelayApi() {
+export function usezenvoketApi() {
   const config = useRuntimeConfig();
   const auth = useAuthStore();
 
@@ -12,9 +13,9 @@ export function useHookRelayApi() {
           accessToken: string;
           user: { id: string; email: string; name: string };
         }>(`${config.public.apiBase}/auth/refresh`, {
-          method: 'POST',
-          headers: { 'X-Requested-With': 'HookRelay' },
-          credentials: 'include',
+          method: "POST",
+          headers: { "X-Requested-With": "zenvoket" },
+          credentials: "include",
         });
         auth.setSession(refreshed.accessToken, refreshed.user);
         return true;
@@ -30,46 +31,69 @@ export function useHookRelayApi() {
 
   return async function request<T>(
     path: string,
-    opts: { method?: string; body?: unknown; skipAuthRetry?: boolean } = {}
+    opts: { method?: string; body?: unknown; skipAuthRetry?: boolean } = {},
   ): Promise<T> {
     const buildHeaders = () => {
       const headers: Record<string, string> = {
-        'X-Requested-With': 'HookRelay',
+        "X-Requested-With": "zenvoket",
       };
-      if (auth.accessToken) headers.Authorization = `Bearer ${auth.accessToken}`;
-      if (auth.activeWorkspaceId) headers['X-Workspace-Id'] = auth.activeWorkspaceId;
+      if (auth.accessToken)
+        headers.Authorization = `Bearer ${auth.accessToken}`;
+      if (auth.activeWorkspaceId)
+        headers["X-Workspace-Id"] = auth.activeWorkspaceId;
       return headers;
     };
 
     try {
       return await $fetch<T>(`${config.public.apiBase}${path}`, {
-        method: (opts.method || 'GET') as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+        method: (opts.method || "GET") as
+          | "GET"
+          | "POST"
+          | "PUT"
+          | "PATCH"
+          | "DELETE",
         headers: buildHeaders(),
         body: opts.body as Record<string, unknown> | undefined,
-        credentials: 'include',
+        credentials: "include",
       });
     } catch (err: unknown) {
       const status =
-        typeof err === 'object' && err !== null && 'statusCode' in err
+        typeof err === "object" && err !== null && "statusCode" in err
           ? Number((err as { statusCode?: number }).statusCode)
           : 0;
       const shouldRetry =
         status === 401 &&
         !opts.skipAuthRetry &&
-        !path.startsWith('/auth/login') &&
-        !path.startsWith('/auth/register') &&
-        !path.startsWith('/auth/oauth/') &&
-        !path.startsWith('/auth/refresh');
+        !path.startsWith("/auth/login") &&
+        !path.startsWith("/auth/register") &&
+        !path.startsWith("/auth/oauth/") &&
+        !path.startsWith("/auth/refresh");
 
       if (shouldRetry && (await tryRefresh())) {
         return $fetch<T>(`${config.public.apiBase}${path}`, {
-          method: (opts.method || 'GET') as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
+          method: (opts.method || "GET") as
+            | "GET"
+            | "POST"
+            | "PUT"
+            | "PATCH"
+            | "DELETE",
           headers: buildHeaders(),
           body: opts.body as Record<string, unknown> | undefined,
-          credentials: 'include',
+          credentials: "include",
         });
       }
       throw err;
     }
   };
+}
+function useAuthStore(): {
+  accessToken: string | null;
+  activeWorkspaceId: string | null;
+  setSession: (
+    accessToken: string,
+    user: { id: string; email: string; name: string },
+  ) => void;
+  clearSession: () => void;
+} {
+  throw new Error("Function not implemented.");
 }

@@ -40,7 +40,7 @@ interface EventRow {
   createdAt: string;
 }
 
-const api = useHookRelayApi();
+const api = usezenvoketApi();
 const auth = useAuthStore();
 const events = ref<EventRow[]>([]);
 const error = ref<string | null>(null);

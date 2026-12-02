@@ -2,17 +2,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import request from 'supertest';
 
 process.env.NODE_ENV = 'test';
-process.env.HOOKRELAY_DISABLE_DISK_STORE = 'true';
+process.env.zenvoket_DISABLE_DISK_STORE = 'true';
 process.env.WEBHOOK_MAX_ATTEMPTS = '2';
 
-import { createApiApp } from '../../apps/legacy-express/server/app.ts';
-import { deliveryEngine } from '../../apps/legacy-express/server/delivery-engine.ts';
+import {
+  createNestTestingApp,
+  type NestTestingHandle,
+} from '../../apps/api/src/app.bootstrap.ts';
 import {
   clearCapturedEmailsForTesting,
   getCapturedEmailsForTesting,
-} from '../../apps/legacy-express/server/email.ts';
-import { rateLimiter } from '../../apps/legacy-express/server/rate-limiter.ts';
-import { store } from '../../apps/legacy-express/server/store.ts';
+} from '../../apps/api/src/infrastructure/mail/email.service.ts';
 
 async function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
@@ -43,7 +43,7 @@ function extractOtpFromLatestEmail(email: string): string {
 }
 
 async function registerAndVerifyUser(
-  app: ReturnType<typeof createApiApp>,
+  app: NestTestingHandle['httpApp'],
   input: { name: string; email: string; password: string }
 ) {
   const regRes = await request(app)
@@ -63,17 +63,21 @@ async function registerAndVerifyUser(
     .expect(201);
 }
 
-describe('HookRelay Full End-to-End Platform Verification', () => {
-  const app = createApiApp();
+describe('zenvoket Full End-to-End Platform Verification', () => {
+  let nest: NestTestingHandle;
+  let app: NestTestingHandle['httpApp'];
+  let store: NestTestingHandle['db'];
 
   beforeAll(async () => {
-    await store.init();
-    await rateLimiter.init();
-    await deliveryEngine.init();
+    nest = await createNestTestingApp();
+    app = nest.httpApp;
+    store = nest.db;
   });
 
   beforeEach(() => {
     store.resetForTesting();
+    nest.rateLimiter.resetForTesting();
+    nest.deliveryEngine.resetForTesting();
     clearCapturedEmailsForTesting();
   });
 
@@ -82,9 +86,7 @@ describe('HookRelay Full End-to-End Platform Verification', () => {
   });
 
   afterAll(async () => {
-    await deliveryEngine.close();
-    await rateLimiter.close();
-    await store.close();
+    await nest.close();
   });
 
   it('verifies 2-phase OTP registration, login, refresh token rotation, and reuse family revocation', async () => {
@@ -502,7 +504,7 @@ describe('HookRelay Full End-to-End Platform Verification', () => {
     await request(app)
       .post('/api/v1/auth/logout')
       .set('Cookie', ['hr_refresh_token=fake-cookie-token'])
-      .set('X-Requested-With', 'HookRelay')
+      .set('X-Requested-With', 'zenvoket')
       .expect(200);
 
     // ZIP export archive excludes .env, private keys, and internal git/runtime stores
@@ -519,7 +521,7 @@ describe('HookRelay Full End-to-End Platform Verification', () => {
     const archive = await JSZip.loadAsync(exportRes.body);
     const archiveNames = Object.keys(archive.files);
     expect(archiveNames.some((n) => /(^|\/)\.env($|\.)/.test(n) && !n.endsWith('.env.example'))).toBe(false);
-    expect(archiveNames.some((n) => /(^|\/)\.hookrelay/.test(n))).toBe(false);
+    expect(archiveNames.some((n) => /(^|\/)\.zenvoket/.test(n))).toBe(false);
     expect(archiveNames.some((n) => n.endsWith('package.json'))).toBe(true);
   });
 
@@ -557,7 +559,7 @@ describe('HookRelay Full End-to-End Platform Verification', () => {
     expect(JSON.stringify(initRes.body)).not.toContain(firstOtp);
 
     const sentMail = getCapturedEmailsForTesting(targetEmail)[0];
-    expect(sentMail.html).toContain('HookRelay');
+    expect(sentMail.html).toContain('zenvoket');
     expect(sentMail.html).toContain('10 minutes');
     expect(sentMail.html).toContain('Do not share this code');
 

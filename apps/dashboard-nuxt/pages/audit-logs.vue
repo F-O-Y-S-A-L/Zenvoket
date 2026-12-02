@@ -42,7 +42,7 @@ interface AuditRow {
   createdAt: string;
 }
 
-const api = useHookRelayApi();
+const api = usezenvoketApi();
 const auth = useAuthStore();
 const logs = ref<AuditRow[]>([]);
 const error = ref<string | null>(null);

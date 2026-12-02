@@ -191,7 +191,7 @@ export function FieldLabel({
   );
 }
 
-export function SegmentedControl<const T extends string>({
+export function SegmentedControl<T extends string>({
   options,
   value,
   onChange,
@@ -516,7 +516,7 @@ export function SecretRevealModal({
           </Button>
         </div>
         <p className="mt-3 text-xs text-[#D97706] dark:text-[#F59E0B]">
-          Store this credential securely now. HookRelay only hashes or encrypts credentials server-side and will not display this raw value again.
+          Store this credential securely now. zenvoket only hashes or encrypts credentials server-side and will not display this raw value again.
         </p>
         <div className="mt-5 flex justify-end">
           <Button type="button" variant="secondary" onClick={onClose}>

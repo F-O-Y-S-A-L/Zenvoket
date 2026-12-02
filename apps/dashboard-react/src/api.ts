@@ -1,3 +1,14 @@
+const API_BASE = ((import.meta.env?.VITE_API_BASE as string | undefined) || '/api/v1').replace(/\/+$/, '');
+
+export function getApiBaseUrl(): string {
+  return API_BASE;
+}
+
+export function apiUrl(path: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${API_BASE}${normalizedPath}`;
+}
+
 let accessTokenMemory: string | null = null;
 let refreshTokenMemory: string | null = null;
 let activeWorkspaceIdMemory: string | null = null;
@@ -35,12 +46,12 @@ export class ApiError extends Error {
 
 async function tryRefreshSession(): Promise<boolean> {
   try {
-    const res = await fetch('/api/v1/auth/refresh', {
+    const res = await fetch(apiUrl('/auth/refresh'), {
       method: 'POST',
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        'X-Requested-With': 'HookRelay',
+        'X-Requested-With': 'zenvoket',
       },
       body: JSON.stringify(refreshTokenMemory ? { refreshToken: refreshTokenMemory } : {}),
     });
@@ -69,7 +80,7 @@ export async function apiRequest<T>(
   } = {}
 ): Promise<T> {
   const headers: Record<string, string> = {
-    'X-Requested-With': 'HookRelay',
+    'X-Requested-With': 'zenvoket',
     ...(options.headers || {}),
   };
   if (options.body !== undefined) {
@@ -84,7 +95,7 @@ export async function apiRequest<T>(
   }
 
   const doFetch = () =>
-    fetch(`/api/v1${path}`, {
+    fetch(apiUrl(path), {
       method: options.method || 'GET',
       credentials: 'include',
       headers,

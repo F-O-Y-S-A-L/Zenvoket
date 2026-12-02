@@ -1,19 +1,27 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
-COPY package.json tsconfig.base.json ./
+RUN npm install --global npm@11.19.1
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/config/package.json packages/config/
+COPY packages/shared/package.json packages/shared/
+COPY packages/sdk-node/package.json packages/sdk-node/
+COPY apps/api/package.json apps/api/
+COPY apps/worker/package.json apps/worker/
 COPY apps/outbox-dispatcher/package.json apps/outbox-dispatcher/
-RUN npm install --workspaces --include-workspace-root
+COPY apps/dashboard-nuxt/package.json apps/dashboard-nuxt/
+RUN npm install --workspace=@zenvoket/config --workspace=@zenvoket/outbox-dispatcher --include-workspace-root
 COPY packages/config/ packages/config/
 COPY apps/outbox-dispatcher/ apps/outbox-dispatcher/
-RUN npm --workspace=@hookrelay/config run build && npm --workspace=@hookrelay/outbox-dispatcher run build
+RUN npm ci --workspace=@zenvoket/config --workspace=@zenvoket/outbox-dispatcher --include-workspace-root
 
 FROM node:22-alpine AS runner
 WORKDIR /app
-RUN addgroup -S hookrelay && adduser -S hookrelay -G hookrelay
-USER hookrelay
+RUN addgroup -S zenvoket && adduser -S zenvoket -G zenvoket
+USER zenvoket
+COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/packages ./packages
+COPY --from=builder /app/packages/config ./packages/config
 COPY --from=builder /app/apps/outbox-dispatcher/dist ./apps/outbox-dispatcher/dist
+COPY --from=builder /app/apps/outbox-dispatcher/package.json ./apps/outbox-dispatcher/package.json
 EXPOSE 4002
 CMD ["node", "apps/outbox-dispatcher/dist/main.js"]

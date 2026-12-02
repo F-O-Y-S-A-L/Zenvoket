@@ -19,7 +19,7 @@ const EXCLUDED_DIRS = new Set(['node_modules', '.git', 'dist', '.nuxt', '.output
 function isSensitiveOrExcludedFile(name: string): boolean {
   if (name === '.env.example' || name === '.gitignore') return false;
   if (name.startsWith('.env')) return true;
-  if (name.startsWith('.hookrelay')) return true;
+  if (name.startsWith('.zenvoket')) return true;
   return (
     name.endsWith('.zip') ||
     name.endsWith('.tar.gz') ||
@@ -53,13 +53,13 @@ async function main() {
   for (const entry of fs.readdirSync(rootDir, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory() && ALLOWED_ROOT_DIRS.has(entry.name)) {
-      walk(path.join(rootDir, entry.name), `hookrelay-bundle/${entry.name}`);
+      walk(path.join(rootDir, entry.name), `zenvoket-bundle/${entry.name}`);
     } else if (entry.isFile() && ALLOWED_ROOT_FILES.has(entry.name) && !isSensitiveOrExcludedFile(entry.name)) {
-      zip.file(`hookrelay-bundle/${entry.name}`, fs.readFileSync(path.join(rootDir, entry.name)));
+      zip.file(`zenvoket-bundle/${entry.name}`, fs.readFileSync(path.join(rootDir, entry.name)));
     }
   }
 
-  const outPath = path.resolve(rootDir, 'hookrelay-platform.zip');
+  const outPath = path.resolve(rootDir, 'zenvoket-platform.zip');
   const buf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
   fs.writeFileSync(outPath, buf);
   console.log(`Created ${outPath} (${buf.length} bytes)`);

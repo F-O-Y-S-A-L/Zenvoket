@@ -45,7 +45,7 @@ interface DeliveryRow {
   maxAttempts: number;
 }
 
-const api = useHookRelayApi();
+const api = usezenvoketApi();
 const auth = useAuthStore();
 const deliveries = ref<DeliveryRow[]>([]);
 const error = ref<string | null>(null);

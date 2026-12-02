@@ -791,7 +791,7 @@ export function ApiDocumentationView({ workspace }: { workspace: Workspace }) {
     "metadata": { "workspaceSlug": "${workspace.slug}" }
   }'`;
 
-  const sdkSnippet = `import { constructEvent, WebhookVerificationError } from '@hookrelay/sdk-node';
+  const sdkSnippet = `import { constructEvent, WebhookVerificationError } from '@zenvoket/sdk-node';
 
 export function webhookHandler(req, res) {
   try {
@@ -817,7 +817,7 @@ export function webhookHandler(req, res) {
     <div className="space-y-6 max-w-5xl">
       <PageHeader
         title="API & SDK Documentation"
-        description="Versioned REST API v1, canonical HMAC-SHA256 verification, and @hookrelay/sdk-node"
+        description="Versioned REST API v1, canonical HMAC-SHA256 verification, and @zenvoket/sdk-node"
       />
 
       <Card>
@@ -836,26 +836,26 @@ export function webhookHandler(req, res) {
       <Card>
         <CardHeader
           title="2. Canonical Webhook Signature Format (HMAC-SHA256)"
-          description="Verify signed deliveries using @hookrelay/sdk-node with dual-secret rotation grace window"
+          description="Verify signed deliveries using @zenvoket/sdk-node with dual-secret rotation grace window"
           actions={<CopyButton value={sdkSnippet} label="Copy TypeScript" />}
         />
         <div className="p-5 space-y-4">
           <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
             Every outbound POST includes{" "}
             <code className="font-mono text-[#09090B] dark:text-[#FAFAFA]">
-              X-HookRelay-Event-Id
+              X-zenvoket-Event-Id
             </code>
             ,{" "}
             <code className="font-mono text-[#09090B] dark:text-[#FAFAFA]">
-              X-HookRelay-Event-Type
+              X-zenvoket-Event-Type
             </code>
             ,{" "}
             <code className="font-mono text-[#09090B] dark:text-[#FAFAFA]">
-              X-HookRelay-Timestamp
+              X-zenvoket-Timestamp
             </code>
             , and{" "}
             <code className="font-mono text-[#09090B] dark:text-[#FAFAFA]">
-              X-HookRelay-Signature
+              X-zenvoket-Signature
             </code>{" "}
             (<code className="font-mono">t=&lt;ts&gt;,v1=&lt;hex&gt;</code>).
             The canonical signed message is:

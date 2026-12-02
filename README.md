@@ -1,6 +1,6 @@
-# HookRelay — Production Webhook Infrastructure Platform
+# zenvoket — Production Webhook Infrastructure Platform
 
-HookRelay is a multi-tenant webhook ingestion, signing, queuing, and delivery platform engineered around MongoDB replica-set transactions, the Transactional Outbox pattern, BullMQ retry scheduling, HMAC-SHA256 signing, and DNS-pinned SSRF defenses.
+zenvoket is a multi-tenant webhook ingestion, signing, queuing, and delivery platform engineered around MongoDB replica-set transactions, the Transactional Outbox pattern, BullMQ retry scheduling, HMAC-SHA256 signing, and DNS-pinned SSRF defenses.
 
 ## Monorepo Layout
 
@@ -10,9 +10,9 @@ HookRelay is a multi-tenant webhook ingestion, signing, queuing, and delivery pl
 - `apps/outbox-dispatcher`: Standalone outbox dispatcher claiming pending records atomically, recovering stale locks, publishing idempotent jobs to BullMQ, and running DB-to-queue reconciliation.
 - `apps/worker`: Standalone BullMQ delivery worker executing DNS-pinned HTTP POSTs, HMAC-SHA256 payload signing, circuit breaking, immutable `DeliveryAttempt` capture, and DLQ routing.
 - `apps/dashboard-nuxt`: Nuxt 3 + Vue 3 + Tailwind CSS + Pinia developer console.
-- `packages/config`: Typed environment & policy loader (`@hookrelay/config`).
-- `packages/shared`: AES-256-GCM envelope encryption, canonical HMAC signing, and SSRF IP/DNS validation (`@hookrelay/shared`).
-- `packages/sdk-node`: Official `@hookrelay/sdk-node` verification SDK (`constructEvent`, `verifyWebhookSignature`).
+- `packages/config`: Typed environment & policy loader (`@zenvoket/config`).
+- `packages/shared`: AES-256-GCM envelope encryption, canonical HMAC signing, and SSRF IP/DNS validation (`@zenvoket/shared`).
+- `packages/sdk-node`: Official `@zenvoket/sdk-node` verification SDK (`constructEvent`, `verifyWebhookSignature`).
 - `infrastructure/`: Multi-stage non-root Dockerfiles (`infrastructure/docker/`) and Nginx reverse proxy config (`infrastructure/nginx/`).
 - `tests/`: Vitest E2E/unit suites (`tests/e2e/`, `tests/unit/security-and-sdk.test.ts`) and Jest unit tests (`tests/unit/sdk-and-ssrf.test.ts`).
 - `scripts/`: Zip export, load-test, and MongoDB index migration utilities.
@@ -58,4 +58,4 @@ npm run build
 
 ## Delivery Guarantees & Semantics
 
-HookRelay guarantees **at-least-once** HTTP delivery. Exactly-once HTTP delivery across untrusted networks is impossible; webhook receivers must deduplicate using `X-HookRelay-Event-Id` (exposed as `event.id` in `@hookrelay/sdk-node`).
+zenvoket guarantees **at-least-once** HTTP delivery. Exactly-once HTTP delivery across untrusted networks is impossible; webhook receivers must deduplicate using `X-zenvoket-Event-Id` (exposed as `event.id` in `@zenvoket/sdk-node`).

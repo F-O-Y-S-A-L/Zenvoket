@@ -5,9 +5,9 @@
         <h1 class="text-xl font-bold text-white">
           {{
             mode === 'login'
-              ? 'Sign in to HookRelay'
+              ? 'Sign in to zenvoket'
               : mode === 'register'
-                ? 'Create HookRelay Account'
+                ? 'Create zenvoket Account'
                 : 'Verify Your Email'
           }}
         </h1>
@@ -184,7 +184,7 @@ interface OAuthPostMessage {
   error?: string;
 }
 
-const api = useHookRelayApi();
+const api = usezenvoketApi();
 const auth = useAuthStore();
 const router = useRouter();
 const route = useRoute();
@@ -229,7 +229,12 @@ function isAllowedOAuthOrigin(origin: string): boolean {
       if (new URL(apiBase).origin === origin) return true;
     }
     const parsed = new URL(origin);
-    if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) return true;
+    if (
+      parsed.protocol === 'https:' &&
+      (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.vercel.app'))
+    ) {
+      return true;
+    }
     if (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
       return true;
     }
@@ -277,7 +282,7 @@ async function completeOAuthExchange(exchangeCode: string) {
 function onOAuthMessage(event: MessageEvent<OAuthPostMessage>) {
   if (!isAllowedOAuthOrigin(event.origin)) return;
   const payload = event.data;
-  if (!payload || payload.type !== 'HOOKRELAY_OAUTH_RESULT') return;
+  if (!payload || payload.type !== 'zenvoket_OAUTH_RESULT') return;
 
   oauthCompleted = true;
   stopPopupWatcher();
@@ -298,7 +303,7 @@ async function startOAuth(provider: OAuthProvider) {
 
   const popup = window.open(
     'about:blank',
-    'hookrelay_oauth',
+    'zenvoket_oauth',
     'width=520,height=640,scrollbars=yes,resizable=yes'
   );
   if (!popup) {

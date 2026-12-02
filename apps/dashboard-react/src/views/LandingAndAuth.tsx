@@ -13,11 +13,11 @@ import {
   Sun,
   Webhook,
 } from 'lucide-react';
-import { apiRequest, setAuthTokens } from '../api';
+import { apiRequest, apiUrl, getApiBaseUrl, setAuthTokens } from '../api';
 import { Button, Card, CopyButton, FieldLabel, inputBaseClass } from '../components/UiPrimitives';
 import type { RouteId, User, Workspace } from '../types';
 
-const CURL_SNIPPET = `curl -X POST https://api.hookrelay.dev/api/v1/events \\
+const CURL_SNIPPET = `curl -X POST https://api.zenvoket.dev/api/v1/events \\
   -H "Authorization: Bearer hr_live_..." \\
   -H "Idempotency-Key: ord_123_created" \\
   -H "Content-Type: application/json" \\
@@ -30,13 +30,13 @@ const CURL_SNIPPET = `curl -X POST https://api.hookrelay.dev/api/v1/events \\
     }
   }'`;
 
-const SDK_SNIPPET = `import { constructEvent } from '@hookrelay/sdk-node';
+const SDK_SNIPPET = `import { constructEvent } from '@zenvoket/sdk-node';
 
 app.post('/webhooks', express.raw({ type: 'application/json' }), (req, res) => {
   const event = constructEvent({
     rawBody: req.body.toString('utf8'),
     headers: req.headers,
-    secrets: [process.env.HOOKRELAY_SIGNING_SECRET!],
+    secrets: [process.env.zenvoket_SIGNING_SECRET!],
     toleranceSeconds: 300,
   });
 
@@ -65,7 +65,7 @@ export function LandingPage({
             onClick={() => onNavigate('landing')}
             className="text-base font-bold tracking-tight text-[#09090B] dark:text-[#FAFAFA] whitespace-nowrap shrink-0 font-display cursor-pointer"
           >
-            HookRelay
+            zenvoket
           </button>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#52525B] dark:text-[#A1A1AA]">
@@ -120,7 +120,7 @@ export function LandingPage({
               Webhook infrastructure engineered for zero silent drops.
             </h1>
             <p className="mt-5 text-base text-[#52525B] dark:text-[#A1A1AA] max-w-2xl leading-relaxed">
-              HookRelay separates event ingestion from outbound HTTP delivery using atomic MongoDB outbox transactions, BullMQ exponential backoff, immutable attempt logs, Dead Letter Queue replay, and DNS-pinned SSRF protection.
+              zenvoket separates event ingestion from outbound HTTP delivery using atomic MongoDB outbox transactions, BullMQ exponential backoff, immutable attempt logs, Dead Letter Queue replay, and DNS-pinned SSRF protection.
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <Button
@@ -132,7 +132,7 @@ export function LandingPage({
                 <ArrowRight className="w-4 h-4" />
               </Button>
               <a
-                href="/api/v1/system/export-zip"
+                href={apiUrl('/system/export-zip')}
                 className="inline-flex items-center gap-1.5 h-9 px-4 text-xs sm:text-sm font-medium rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15151A] text-[#09090B] dark:text-[#FAFAFA] hover:bg-[#F4F4F5] dark:hover:bg-[#1C1C22] transition-colors whitespace-nowrap shrink-0"
               >
                 <Download className="w-4 h-4" />
@@ -226,7 +226,7 @@ export function LandingPage({
               <ul className="mt-6 space-y-3 text-sm text-[#52525B] dark:text-[#D4D4D8]">
                 <li className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
-                  <span>Constant-time signature verification via @hookrelay/sdk-node</span>
+                  <span>Constant-time signature verification via @zenvoket/sdk-node</span>
                 </li>
                 <li className="flex items-center gap-2.5">
                   <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
@@ -243,7 +243,7 @@ export function LandingPage({
               <Card className="overflow-hidden">
                 <div className="px-4 py-3 border-b border-[#E4E4E7] dark:border-[#27272A] bg-[#F4F4F5] dark:bg-[#101014] flex items-center justify-between">
                   <span className="text-xs font-mono font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                    @hookrelay/sdk-node
+                    @zenvoket/sdk-node
                   </span>
                   <div className="flex items-center gap-3">
                     <span className="text-xs font-mono text-[#71717A]">TypeScript</span>
@@ -261,7 +261,7 @@ export function LandingPage({
 
       <footer className="border-t border-[#E4E4E7] dark:border-[#27272A] py-8">
         <div className="max-w-7xl mx-auto px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#71717A]">
-          <span>HookRelay Webhook Infrastructure Platform</span>
+          <span>zenvoket Webhook Infrastructure Platform</span>
           <div className="flex items-center gap-6">
             <button
               type="button"
@@ -278,7 +278,7 @@ export function LandingPage({
               Register
             </button>
             <a
-              href="/api/v1/system/export-zip"
+              href={apiUrl('/system/export-zip')}
               className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
             >
               Export ZIP
@@ -371,7 +371,7 @@ export function AuthPages({
         onNotify(
           'success',
           res.isNewUser ? 'Workspace created' : 'Signed in',
-          res.isNewUser ? `Welcome to HookRelay, ${res.user.name}` : `Welcome back, ${res.user.name}`
+          res.isNewUser ? `Welcome to zenvoket, ${res.user.name}` : `Welcome back, ${res.user.name}`
         );
         onAuthSuccess(res.user, res.workspaces || [{ ...res.defaultWorkspace, role: 'Owner' }]);
       } catch (err) {
@@ -389,8 +389,17 @@ export function AuthPages({
     const isAllowedOrigin = (origin: string) => {
       if (origin === window.location.origin) return true;
       try {
+        const apiBase = getApiBaseUrl();
+        if (apiBase.startsWith('http://') || apiBase.startsWith('https://')) {
+          if (new URL(apiBase).origin === origin) return true;
+        }
         const parsed = new URL(origin);
-        if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.run.app')) return true;
+        if (
+          parsed.protocol === 'https:' &&
+          (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.vercel.app'))
+        ) {
+          return true;
+        }
         if (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
           return true;
         }
@@ -411,7 +420,7 @@ export function AuthPages({
     ) => {
       if (!isAllowedOrigin(event.origin)) return;
       const data = event.data;
-      if (!data || data.type !== 'HOOKRELAY_OAUTH_RESULT') return;
+      if (!data || data.type !== 'zenvoket_OAUTH_RESULT') return;
 
       oauthCompletedRef.current = true;
       stopOAuthWatcher();
@@ -456,7 +465,7 @@ export function AuthPages({
 
     const popup = window.open(
       'about:blank',
-      'hookrelay_oauth',
+      'zenvoket_oauth',
       'width=520,height=640,scrollbars=yes,resizable=yes'
     );
     if (!popup) {
@@ -868,9 +877,9 @@ export function AuthPages({
   };
 
   const titleMap = {
-    register: 'Create your HookRelay account',
+    register: 'Create your zenvoket account',
     'verify-otp': 'Verify your email address',
-    login: 'Sign in to HookRelay',
+    login: 'Sign in to zenvoket',
     'verify-email': 'Verify your email address',
     'forgot-password': 'Reset your password',
     'reset-password': 'Choose a new password',
@@ -896,7 +905,7 @@ export function AuthPages({
           <span className="w-6 h-6 rounded-md bg-[#8B5CF6]/15 border border-[#8B5CF6]/40 flex items-center justify-center text-[#8B5CF6]">
             <Lock className="w-3.5 h-3.5" />
           </span>
-          HookRelay
+          zenvoket
         </button>
         <h1 className="mt-5 text-center text-2xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
           {titleMap[mode]}

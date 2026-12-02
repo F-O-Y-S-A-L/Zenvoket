@@ -1,58 +1,126 @@
+import 'dotenv/config';
 import 'reflect-metadata';
-import { ValidationPipe } from '@nestjs/common';
+import fs from 'node:fs';
+import path from 'node:path';
 import { NestFactory } from '@nestjs/core';
-import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
-import cookieParser from 'cookie-parser';
-import type { NextFunction, Request, Response } from 'express';
-import { Logger } from 'nestjs-pino';
-import { parseTrustProxySetting } from '@hookrelay/config';
+import express, { type Request, type Response } from 'express';
+import { attachApiNotFoundFallback, configureNestApp } from './app.bootstrap.js';
 import { AppModule } from './app.module.js';
+import { DatabaseService } from './infrastructure/database/database.service.js';
+import { DeliveryEngineService } from './infrastructure/queues/delivery-engine.service.js';
+import { AccountDeletionService } from './modules/auth/account-deletion.service.js';
 
-async function bootstrap() {
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
-  app.useLogger(app.get(Logger));
-  app.enableShutdownHooks();
-
-  const httpInstance = app.getHttpAdapter().getInstance() as {
-    disable?: (setting: string) => void;
-    set?: (setting: string, val: unknown) => void;
-  };
-  httpInstance.disable?.('x-powered-by');
-  httpInstance.set?.('trust proxy', parseTrustProxySetting(process.env.TRUST_PROXY));
-
-  app.use((_req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('X-DNS-Prefetch-Control', 'off');
-    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-    next();
-  });
-
-  app.use(cookieParser());
-  app.setGlobalPrefix('api/v1');
-
-  app.useGlobalPipes(
-    new ValidationPipe({
-      whitelist: true,
-      forbidNonWhitelisted: true,
-      transform: true,
-    })
-  );
-
-  if (process.env.NODE_ENV !== 'production' || process.env.ENABLE_SWAGGER === 'true') {
-    const swaggerConfig = new DocumentBuilder()
-      .setTitle('HookRelay API')
-      .setDescription('Production webhook infrastructure platform REST API v1')
-      .setVersion('1.0.0')
-      .addBearerAuth()
-      .addApiKey({ type: 'apiKey', name: 'X-API-Key', in: 'header' }, 'api-key')
-      .build();
-    const document = SwaggerModule.createDocument(app, swaggerConfig);
-    SwaggerModule.setup('api/docs', app, document);
-  }
-
-  const port = Number(process.env.PORT || 4000);
-  await app.listen(port, '0.0.0.0');
+interface ViteDevServerLike {
+  middlewares: express.RequestHandler;
+  close: () => Promise<void>;
 }
 
-void bootstrap();
+interface ViteModuleLike {
+  createServer: (opts: {
+    server: { middlewareMode: boolean };
+    appType: 'spa';
+  }) => Promise<ViteDevServerLike>;
+}
+
+async function bootstrap(): Promise<void> {
+  const app = await NestFactory.create(AppModule, {
+    bodyParser: false,
+    logger: ['error', 'warn'],
+  });
+  app.enableShutdownHooks();
+
+  const { config, expressApp } = configureNestApp(app);
+
+  let viteServer: ViteDevServerLike | null = null;
+  if (config.serveFrontend) {
+    if (!config.isProd) {
+      const vite = (await import('vite')) as unknown as ViteModuleLike;
+      viteServer = await vite.createServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      const viteMiddlewares = viteServer.middlewares;
+      expressApp.use((req: Request, res: Response, next) => {
+        if (req.path === '/api' || req.path.startsWith('/api/')) {
+          next();
+          return;
+        }
+        viteMiddlewares(req, res, next);
+      });
+    } else {
+      const distDir = path.resolve(process.cwd(), 'dist');
+      if (fs.existsSync(distDir)) {
+        const staticMiddleware = express.static(distDir);
+        expressApp.use((req: Request, res: Response, next) => {
+          if (req.path === '/api' || req.path.startsWith('/api/')) {
+            next();
+            return;
+          }
+          staticMiddleware(req, res, (err?: unknown) => {
+            if (err) {
+              next(err);
+              return;
+            }
+            if (req.method === 'GET' || req.method === 'HEAD') {
+              res.sendFile(path.join(distDir, 'index.html'));
+              return;
+            }
+            next();
+          });
+        });
+      }
+    }
+  }
+
+  await app.init();
+
+  const db = app.get(DatabaseService);
+  const deliveryEngine = app.get(DeliveryEngineService);
+  const accountDeletionService = app.get(AccountDeletionService);
+  await accountDeletionService.recoverPendingDeletions().catch(() => undefined);
+
+  attachApiNotFoundFallback(expressApp);
+
+  await app.listen(config.port, '0.0.0.0');
+  config.logger.info(
+    {
+      port: config.port,
+      serveFrontend: config.serveFrontend,
+      store: db.getRuntimeInfo(),
+      bullmq: deliveryEngine.isUsingBullMq(),
+    },
+    'zenvoket NestJS server listening'
+  );
+
+  let closing = false;
+  const shutdown = async (signal: string) => {
+    if (closing) return;
+    closing = true;
+    config.logger.info({ signal }, 'Graceful shutdown initiated');
+    const forceTimer = setTimeout(() => {
+      config.logger.error('Forced shutdown timeout reached');
+      process.exit(1);
+    }, 10_000);
+    forceTimer.unref();
+
+    try {
+      if (viteServer) {
+        await viteServer.close().catch(() => undefined);
+      }
+      await app.close();
+      config.logger.info('zenvoket NestJS shutdown complete');
+      process.exit(0);
+    } catch (err) {
+      config.logger.error({ err: (err as Error).message }, 'Error during NestJS shutdown');
+      process.exit(1);
+    }
+  };
+
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+}
+
+bootstrap().catch((err) => {
+  console.error('Failed to start zenvoket NestJS server:', (err as Error).message);
+  process.exit(1);
+});

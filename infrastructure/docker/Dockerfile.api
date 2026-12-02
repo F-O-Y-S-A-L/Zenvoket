@@ -1,6 +1,7 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
-COPY package.json tsconfig.base.json ./
+RUN npm install --global npm@11.19.1
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/config/package.json packages/config/
 COPY packages/shared/package.json packages/shared/
 COPY packages/sdk-node/package.json packages/sdk-node/
@@ -8,19 +9,20 @@ COPY apps/api/package.json apps/api/
 COPY apps/worker/package.json apps/worker/
 COPY apps/outbox-dispatcher/package.json apps/outbox-dispatcher/
 COPY apps/dashboard-nuxt/package.json apps/dashboard-nuxt/
-RUN npm install --workspace=@hookrelay/config --workspace=@hookrelay/shared --workspace=@hookrelay/api --include-workspace-root
+RUN npm ci --workspace=@zenvoket/config --workspace=@zenvoket/shared --workspace=@zenvoket/api --include-workspace-root
 COPY packages/ packages/
 COPY apps/api/ apps/api/
-RUN npm --workspace=@hookrelay/config run build && npm --workspace=@hookrelay/shared run build && npm --workspace=@hookrelay/api run build
+RUN npm --workspace=@zenvoket/config run build && npm --workspace=@zenvoket/shared run build && npm --workspace=@zenvoket/api run build && mkdir -p /app/apps/api/node_modules
 
 FROM node:22-alpine AS runner
 WORKDIR /app
-RUN addgroup -S hookrelay && adduser -S hookrelay -G hookrelay
-USER hookrelay
+RUN addgroup -S zenvoket && adduser -S zenvoket -G zenvoket
+USER zenvoket
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/packages ./packages
 COPY --from=builder /app/apps/api/dist ./apps/api/dist
+COPY --from=builder /app/apps/api/node_modules ./apps/api/node_modules
 COPY --from=builder /app/apps/api/package.json ./apps/api/
 EXPOSE 4000
 CMD ["node", "apps/api/dist/main.js"]

@@ -1,6 +1,8 @@
 FROM node:22-alpine AS builder
 WORKDIR /app
-COPY package.json tsconfig.base.json ./
+
+RUN npm install --global npm@11.19.1
+COPY package.json package-lock.json tsconfig.base.json ./
 COPY packages/config/package.json packages/config/
 COPY packages/shared/package.json packages/shared/
 COPY packages/sdk-node/package.json packages/sdk-node/
@@ -8,14 +10,14 @@ COPY apps/api/package.json apps/api/
 COPY apps/worker/package.json apps/worker/
 COPY apps/outbox-dispatcher/package.json apps/outbox-dispatcher/
 COPY apps/dashboard-nuxt/package.json apps/dashboard-nuxt/
-RUN npm install --workspace=@hookrelay/dashboard --include-workspace-root
+RUN npm ci
 COPY apps/dashboard-nuxt/ apps/dashboard-nuxt/
-RUN npm --workspace=@hookrelay/dashboard run build
+RUN npm --workspace=@zenvoket/dashboard run build
 
 FROM node:22-alpine AS runner
 WORKDIR /app
-RUN addgroup -S hookrelay && adduser -S hookrelay -G hookrelay
-USER hookrelay
+RUN addgroup -S zenvoket && adduser -S zenvoket -G zenvoket
+USER zenvoket
 COPY --from=builder /app/apps/dashboard-nuxt/.output ./.output
 EXPOSE 3000
 CMD ["node", ".output/server/index.mjs"]

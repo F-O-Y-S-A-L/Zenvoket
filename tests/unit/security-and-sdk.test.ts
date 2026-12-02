@@ -3,44 +3,46 @@ import dns from 'node:dns/promises';
 import http from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  decryptSigningSecret,
-  encryptSigningSecret,
-  generateApiKey,
-  hashApiKey,
-  signWebhookPayload,
+  CryptoService,
   verifyWebhookSignature,
-} from '../../apps/legacy-express/server/crypto.ts';
+} from '../../apps/api/src/common/crypto.service.ts';
+import { AppConfigService } from '../../apps/api/src/config/app-config.service.ts';
 import {
   isBlockedIp,
   sendPinnedWebhookRequest,
   SsrfBlockedError,
   validateWebhookUrlStatic,
-} from '../../apps/legacy-express/server/ssrf.ts';
-import { computeBackoffMs, redactHeaders } from '../../apps/legacy-express/server/delivery-engine.ts';
+} from '../../apps/api/src/common/ssrf.ts';
+import {
+  computeBackoffMs,
+  redactHeaders,
+} from '../../apps/api/src/infrastructure/queues/delivery-engine.service.ts';
 import { constructEvent, WebhookVerificationError } from '../../packages/sdk-node/src/index.ts';
+
+const cryptoService = new CryptoService(new AppConfigService());
 
 describe('Cryptography, Encryption & Official Verification SDK', () => {
   it('encrypts and decrypts signing secrets with AES-256-GCM and supports key versioning', () => {
     const raw = 'whsec_test_secret_1234567890';
-    const encV1 = encryptSigningSecret(raw, 'v1');
+    const encV1 = cryptoService.encryptSigningSecret(raw, 'v1');
     expect(encV1.ciphertext).not.toContain(raw);
     expect(encV1.keyVersion).toBe('v1');
-    expect(decryptSigningSecret(encV1)).toBe(raw);
+    expect(cryptoService.decryptSigningSecret(encV1)).toBe(raw);
 
-    const encV2 = encryptSigningSecret(raw, 'v2');
+    const encV2 = cryptoService.encryptSigningSecret(raw, 'v2');
     expect(encV2.keyVersion).toBe('v2');
-    expect(decryptSigningSecret(encV2)).toBe(raw);
+    expect(cryptoService.decryptSigningSecret(encV2)).toBe(raw);
   });
 
   it('never stores raw API keys in hashes and hashes consistently with server pepper', () => {
-    const { rawKey, keyPrefix, keyHash } = generateApiKey();
+    const { rawKey, keyPrefix, keyHash } = cryptoService.generateApiKey();
     expect(rawKey.startsWith('hr_live_')).toBe(true);
     expect(keyPrefix).toBe(rawKey.slice(0, 15));
     expect(keyHash).not.toContain(rawKey);
-    expect(hashApiKey(rawKey)).toBe(keyHash);
+    expect(cryptoService.hashApiKey(rawKey)).toBe(keyHash);
   });
 
-  it('signs canonical webhook payload and verifies via @hookrelay/sdk-node including secret rotation & replay window', () => {
+  it('signs canonical webhook payload and verifies via @zenvoket/sdk-node including secret rotation & replay window', () => {
     const currentSecret = 'whsec_current_abc';
     const oldSecret = 'whsec_old_xyz';
     const eventId = 'evt_12345';
@@ -48,7 +50,7 @@ describe('Cryptography, Encryption & Official Verification SDK', () => {
     const rawBody = JSON.stringify({ id: eventId, type: eventType, createdAt: '2026-11-28T00:00:00Z', data: { amount: 1500 } });
     const ts = Math.floor(Date.now() / 1000);
 
-    const sig = signWebhookPayload({
+    const sig = cryptoService.signWebhookPayload({
       secret: currentSecret,
       previousSecret: oldSecret,
       timestamp: ts,
@@ -58,10 +60,10 @@ describe('Cryptography, Encryption & Official Verification SDK', () => {
     });
 
     const headers = {
-      'x-hookrelay-event-id': eventId,
-      'x-hookrelay-event-type': eventType,
-      'x-hookrelay-timestamp': String(ts),
-      'x-hookrelay-signature': sig,
+      'x-zenvoket-event-id': eventId,
+      'x-zenvoket-event-type': eventType,
+      'x-zenvoket-timestamp': String(ts),
+      'x-zenvoket-signature': sig,
     };
 
     // Verifies with current secret
@@ -214,7 +216,7 @@ describe('SSRF Protection & Header Redaction', () => {
     expect(() =>
       loadConfig({
         NODE_ENV: 'production',
-        MONGODB_URI: 'mongodb://localhost:27017/hookrelay',
+        MONGODB_URI: 'mongodb://localhost:27017/zenvoket',
         REDIS_URL: 'redis://localhost:6379',
         JWT_ACCESS_SECRET: 'short',
       })
@@ -222,33 +224,32 @@ describe('SSRF Protection & Header Redaction', () => {
   });
 
   it('generates 6-digit numeric OTPs, hashes them with HMAC, and renders safe branded verification emails', async () => {
-    const { generateNumericOtp, hashRegistrationOtp, verifyRegistrationOtp } = await import(
-      '../../apps/legacy-express/server/crypto.ts'
+    const { renderRegistrationOtpEmail } = await import(
+      '../../apps/api/src/infrastructure/mail/email.service.ts'
     );
-    const { renderRegistrationOtpEmail } = await import('../../apps/legacy-express/server/email.ts');
 
     const codes = new Set<string>();
     for (let i = 0; i < 20; i += 1) {
-      const otp = generateNumericOtp(6);
+      const otp = cryptoService.generateNumericOtp(6);
       expect(otp).toMatch(/^\d{6}$/);
       codes.add(otp);
     }
     expect(codes.size).toBeGreaterThan(1);
 
     const sampleOtp = '042918';
-    const otpHash = hashRegistrationOtp('Alice@Example.com', sampleOtp);
+    const otpHash = cryptoService.hashRegistrationOtp('Alice@Example.com', sampleOtp);
     expect(otpHash).not.toContain(sampleOtp);
     expect(otpHash).toHaveLength(64);
-    expect(verifyRegistrationOtp('alice@example.com', sampleOtp, otpHash)).toBe(true);
-    expect(verifyRegistrationOtp('alice@example.com', '042919', otpHash)).toBe(false);
-    expect(verifyRegistrationOtp('bob@example.com', sampleOtp, otpHash)).toBe(false);
+    expect(cryptoService.verifyRegistrationOtp('alice@example.com', sampleOtp, otpHash)).toBe(true);
+    expect(cryptoService.verifyRegistrationOtp('alice@example.com', '042919', otpHash)).toBe(false);
+    expect(cryptoService.verifyRegistrationOtp('bob@example.com', sampleOtp, otpHash)).toBe(false);
 
     const rendered = renderRegistrationOtpEmail({
       name: 'Alice <script>alert(1)</script>',
       otp: sampleOtp,
       expiryMinutes: 10,
     });
-    expect(rendered.subject).toContain('HookRelay');
+    expect(rendered.subject).toContain('zenvoket');
     expect(rendered.html).toContain(sampleOtp);
     expect(rendered.html).toContain('Expires in 10 minutes');
     expect(rendered.html).toContain('Do not share this code');

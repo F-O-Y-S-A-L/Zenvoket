@@ -1521,7 +1521,7 @@ export function ProfileView({
                 Danger Zone — Delete Account
               </h2>
               <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] mt-1 leading-relaxed">
-                Permanently deletes your HookRelay user account, password
+                Permanently deletes your zenvoket user account, password
                 credentials, active sessions, refresh tokens, API keys you
                 created, workspace memberships, pending invitations, and any
                 solo workspaces you own (including their endpoints, signing
@@ -1721,7 +1721,7 @@ export function ProfileView({
 
       <ConfirmModal
         open={deleteModalOpen}
-        title="Permanently delete your HookRelay account?"
+        title="Permanently delete your zenvoket account?"
         description={`This immediately revokes all sessions and API keys for ${user.email}, permanently deletes ${
           preflight?.soloWorkspacesToDelete.length ?? 0
         } solo workspace(s) and all webhook data, and removes you from ${

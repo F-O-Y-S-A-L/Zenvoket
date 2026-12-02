@@ -1,13 +1,18 @@
 import crypto from 'node:crypto';
 
-export interface HookRelayEnvConfig {
+export interface zenvoketEnvConfig {
   nodeEnv: string;
+  isProd: boolean;
   port: number;
   appUrl: string;
+  publicUrl: string;
+  corsOrigins: string[];
   trustProxy: string;
   mongodbUri: string;
+  mongodbUriConfigured: boolean;
   mongodbDbName: string;
   redisUrl: string;
+  redisUrlConfigured: boolean;
   jwtAccessSecret: string;
   jwtRefreshSecret: string;
   apiKeyPepper: string;
@@ -18,6 +23,8 @@ export interface HookRelayEnvConfig {
   maxAttempts: number;
   maxPayloadBytes: number;
   retentionDays: number;
+  accessTokenTtlSeconds: number;
+  refreshTokenTtlSeconds: number;
   smtpHost: string;
   smtpPort: number;
   smtpSecure: boolean;
@@ -27,6 +34,13 @@ export interface HookRelayEnvConfig {
   otpExpiryMinutes: number;
   otpMaxAttempts: number;
   otpResendCooldownSeconds: number;
+  googleClientId: string;
+  googleClientSecret: string;
+  githubClientId: string;
+  githubClientSecret: string;
+  serveFrontend: boolean;
+  disableDiskStore: boolean;
+  enableSwagger: boolean;
 }
 
 const devEphemeralSecrets = new Map<string, string>();
@@ -56,6 +70,24 @@ function positiveInt(raw: string | undefined, fallback: number): number {
   return Number.isInteger(n) && n > 0 ? n : fallback;
 }
 
+function parseCorsOrigins(raw: string | undefined, publicUrl: string): string[] {
+  const set = new Set<string>();
+  if (raw) {
+    for (const entry of raw.split(',')) {
+      const cleaned = entry.trim().replace(/\/+$/, '');
+      if (cleaned) set.add(cleaned);
+    }
+  }
+  if (publicUrl) {
+    try {
+      set.add(new URL(publicUrl).origin);
+    } catch {
+      // ignore invalid URL
+    }
+  }
+  return Array.from(set);
+}
+
 export function parseTrustProxySetting(raw: string | undefined): boolean | number | string {
   const val = raw?.trim();
   if (!val || val === 'false' || val === '0') return false;
@@ -64,9 +96,10 @@ export function parseTrustProxySetting(raw: string | undefined): boolean | numbe
   return val;
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): HookRelayEnvConfig {
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): zenvoketEnvConfig {
   const nodeEnv = env.NODE_ENV || 'development';
   const isProd = nodeEnv === 'production';
+  const port = positiveInt(env.PORT, 4000);
 
   if (isProd) {
     for (const key of ['MONGODB_URI', 'REDIS_URL']) {
@@ -74,14 +107,28 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HookRelayEnvCo
     }
   }
 
+  const rawPublic = (env.PUBLIC_URL || env.APP_URL || '').trim().replace(/\/+$/, '');
+  const vercelUrl = env.VERCEL_URL?.trim()
+    ? `https://${env.VERCEL_URL.trim().replace(/^https?:\/\//, '').replace(/\/+$/, '')}`
+    : '';
+  const publicUrl = rawPublic || vercelUrl || (isProd ? '' : `http://localhost:${port}`);
+  const appUrl = publicUrl;
+  const rawMongoUri = env.MONGODB_URI?.trim() || '';
+  const rawRedisUrl = env.REDIS_URL?.trim() || '';
+
   return {
     nodeEnv,
-    port: positiveInt(env.PORT, 4000),
-    appUrl: env.APP_URL?.trim() || 'http://localhost:4000',
-    trustProxy: env.TRUST_PROXY?.trim() || 'false',
-    mongodbUri: env.MONGODB_URI?.trim() || 'mongodb://localhost:27017/hookrelay?replicaSet=rs0',
-    mongodbDbName: env.MONGODB_DB_NAME?.trim() || 'hookrelay',
-    redisUrl: env.REDIS_URL?.trim() || 'redis://localhost:6379',
+    isProd,
+    port,
+    appUrl,
+    publicUrl,
+    corsOrigins: parseCorsOrigins(env.CORS_ORIGINS, publicUrl),
+    trustProxy: env.TRUST_PROXY?.trim() || (isProd ? '1' : 'false'),
+    mongodbUri: rawMongoUri || 'mongodb://localhost:27017/zenvoket?replicaSet=rs0',
+    mongodbUriConfigured: Boolean(rawMongoUri),
+    mongodbDbName: env.MONGODB_DB_NAME?.trim() || 'zenvoket',
+    redisUrl: rawRedisUrl || 'redis://localhost:6379',
+    redisUrlConfigured: Boolean(rawRedisUrl),
     jwtAccessSecret: resolveSecret(env, 'JWT_ACCESS_SECRET', isProd),
     jwtRefreshSecret: resolveSecret(env, 'JWT_REFRESH_SECRET', isProd),
     apiKeyPepper: resolveSecret(env, 'API_KEY_PEPPER', isProd),
@@ -92,14 +139,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): HookRelayEnvCo
     maxAttempts: positiveInt(env.WEBHOOK_MAX_ATTEMPTS, 5),
     maxPayloadBytes: positiveInt(env.WEBHOOK_MAX_PAYLOAD_BYTES, 262144),
     retentionDays: positiveInt(env.DATA_RETENTION_DAYS, 30),
+    accessTokenTtlSeconds: 15 * 60,
+    refreshTokenTtlSeconds: 7 * 24 * 60 * 60,
     smtpHost: env.SMTP_HOST?.trim() || '',
     smtpPort: positiveInt(env.SMTP_PORT, 587),
     smtpSecure: env.SMTP_SECURE === 'true',
     smtpUser: env.SMTP_USER?.trim() || '',
     smtpPass: env.SMTP_PASS?.trim() || '',
-    emailFrom: env.EMAIL_FROM?.trim() || 'HookRelay <no-reply@hookrelay.dev>',
+    emailFrom: env.EMAIL_FROM?.trim() || 'zenvoket <no-reply@zenvoket.dev>',
     otpExpiryMinutes: positiveInt(env.OTP_EXPIRY_MINUTES, 10),
     otpMaxAttempts: positiveInt(env.OTP_MAX_ATTEMPTS, 5),
     otpResendCooldownSeconds: positiveInt(env.OTP_RESEND_COOLDOWN_SECONDS, 60),
+    googleClientId: env.GOOGLE_CLIENT_ID?.trim() || '',
+    googleClientSecret: env.GOOGLE_CLIENT_SECRET?.trim() || '',
+    githubClientId: env.GITHUB_CLIENT_ID?.trim() || '',
+    githubClientSecret: env.GITHUB_CLIENT_SECRET?.trim() || '',
+    serveFrontend: env.SERVE_FRONTEND === 'true',
+    disableDiskStore: env.zenvoket_DISABLE_DISK_STORE === 'true',
+    enableSwagger: env.ENABLE_SWAGGER === 'true',
   };
 }
+

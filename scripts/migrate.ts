@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { loadConfig } from '@hookrelay/config';
+import { loadConfig } from '@zenvoket/config';
 
 interface Migration {
   version: string;

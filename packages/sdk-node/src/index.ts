@@ -35,18 +35,18 @@ function getHeader(headers: Record<string, string | string[] | undefined>, name:
 
 export function verifyWebhookSignature(options: VerifyOptions): void {
   const rawBody = Buffer.isBuffer(options.rawBody) ? options.rawBody.toString('utf8') : options.rawBody;
-  const eventId = getHeader(options.headers, 'x-hookrelay-event-id');
-  const eventType = getHeader(options.headers, 'x-hookrelay-event-type');
-  const tsHeader = getHeader(options.headers, 'x-hookrelay-timestamp');
-  const sigHeader = getHeader(options.headers, 'x-hookrelay-signature');
+  const eventId = getHeader(options.headers, 'x-zenvoket-event-id');
+  const eventType = getHeader(options.headers, 'x-zenvoket-event-type');
+  const tsHeader = getHeader(options.headers, 'x-zenvoket-timestamp');
+  const sigHeader = getHeader(options.headers, 'x-zenvoket-signature');
 
   if (!eventId || !eventType || !tsHeader || !sigHeader) {
-    throw new WebhookVerificationError('Missing required HookRelay signature headers');
+    throw new WebhookVerificationError('Missing required zenvoket signature headers');
   }
 
   const ts = Number(tsHeader);
   if (!Number.isFinite(ts) || ts <= 0) {
-    throw new WebhookVerificationError('Invalid X-HookRelay-Timestamp header');
+    throw new WebhookVerificationError('Invalid X-zenvoket-Timestamp header');
   }
 
   const tolerance = options.toleranceSeconds ?? 300;

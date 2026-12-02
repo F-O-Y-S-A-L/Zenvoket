@@ -58,7 +58,7 @@ interface EndpointRow {
   subscribedEventTypes: string[];
 }
 
-const api = useHookRelayApi();
+const api = usezenvoketApi();
 const auth = useAuthStore();
 const endpoints = ref<EndpointRow[]>([]);
 const url = ref('');

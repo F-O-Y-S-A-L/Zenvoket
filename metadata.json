@@ -1,5 +1,5 @@
 {
-  "name": "HookRelay — Webhook Infrastructure Platform",
+  "name": "zenvoket — Webhook Infrastructure Platform",
   "description": "Production-grade multi-tenant webhook ingestion, transactional outbox, HMAC-SHA256 signing, SSRF-hardened delivery engine, DLQ, and real-time analytics platform.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

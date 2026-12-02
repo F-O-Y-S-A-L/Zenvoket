@@ -3,7 +3,7 @@
     <aside class="w-64 border-r border-slate-800 bg-[#0E1526] p-4 flex flex-col justify-between gap-4 shrink-0">
       <div class="space-y-4">
         <div class="flex items-center justify-between">
-          <NuxtLink to="/" class="text-lg font-bold text-white">HookRelay</NuxtLink>
+          <NuxtLink to="/" class="text-lg font-bold text-white">zenvoket</NuxtLink>
           <span class="text-[11px] font-mono text-indigo-400">v1</span>
         </div>
 
@@ -66,7 +66,7 @@
 
 <script setup lang="ts">
 const auth = useAuthStore();
-const api = useHookRelayApi();
+const api = usezenvoketApi();
 const router = useRouter();
 
 onMounted(async () => {

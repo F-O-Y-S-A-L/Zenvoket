@@ -1,29 +1,44 @@
-import { Controller, Get } from '@nestjs/common';
-import { InjectConnection } from '@nestjs/mongoose';
-import { ApiTags } from '@nestjs/swagger';
-import type { Connection } from 'mongoose';
+import { Controller, Get, Inject, Res } from '@nestjs/common';
+import type { Response } from 'express';
+import { DatabaseService } from '../infrastructure/database/database.service.js';
+import { DeliveryEngineService } from '../infrastructure/queues/delivery-engine.service.js';
+import { RateLimiterService } from '../infrastructure/rate-limit/rate-limiter.service.js';
 
-@ApiTags('health')
 @Controller('health')
 export class HealthController {
-  constructor(@InjectConnection() private readonly connection: Connection) {}
+  constructor(
+    @Inject(DatabaseService) private readonly db: DatabaseService,
+    @Inject(RateLimiterService) private readonly rateLimiter: RateLimiterService,
+    @Inject(DeliveryEngineService) private readonly deliveryEngine: DeliveryEngineService
+  ) {}
 
   @Get()
-  liveness() {
-    return { status: 'ok', service: 'hookrelay-api', timestamp: new Date().toISOString() };
+  getHealth() {
+    return {
+      status: 'ok',
+      service: 'zenvoket-api',
+      timestamp: new Date().toISOString(),
+    };
   }
 
   @Get('ready')
-  async readiness() {
-    const dbReady = this.connection.readyState === 1;
-    let replicaSet = false;
-    if (dbReady && this.connection.db) {
-      const hello = await this.connection.db.admin().command({ hello: 1 }).catch(() => null);
-      replicaSet = Boolean(hello?.setName);
-    }
+  async getReadiness(@Res({ passthrough: true }) res: Response) {
+    const storeInfo = this.db.getRuntimeInfo();
+    const dbHealthy = this.db.isHealthy();
+    const queueMetrics = await this.deliveryEngine.getQueueMetrics();
+    const ready = dbHealthy;
+    res.status(ready ? 200 : 503);
     return {
-      status: dbReady ? 'ready' : 'degraded',
-      database: { connected: dbReady, replicaSetTransactions: replicaSet },
+      status: ready ? 'ready' : 'degraded',
+      database: {
+        healthy: dbHealthy,
+        mode: storeInfo.mode,
+        replicaSetTransactions: storeInfo.replicaSetTransactions,
+      },
+      redis: {
+        connected: this.rateLimiter.isRedisConnected(),
+      },
+      queue: queueMetrics,
       timestamp: new Date().toISOString(),
     };
   }

@@ -11,10 +11,10 @@ describe('Monorepo Shared & SDK Unit Tests', () => {
     const evt = constructEvent({
       rawBody: body,
       headers: {
-        'x-hookrelay-event-id': 'evt_1',
-        'x-hookrelay-event-type': 'invoice.paid',
-        'x-hookrelay-timestamp': String(ts),
-        'x-hookrelay-signature': sig,
+        'x-zenvoket-event-id': 'evt_1',
+        'x-zenvoket-event-type': 'invoice.paid',
+        'x-zenvoket-timestamp': String(ts),
+        'x-zenvoket-signature': sig,
       },
       secrets: [secret],
     });
@@ -24,10 +24,10 @@ describe('Monorepo Shared & SDK Unit Tests', () => {
       constructEvent({
         rawBody: body,
         headers: {
-          'x-hookrelay-event-id': 'evt_1',
-          'x-hookrelay-event-type': 'invoice.paid',
-          'x-hookrelay-timestamp': String(ts - 1000),
-          'x-hookrelay-signature': sig,
+          'x-zenvoket-event-id': 'evt_1',
+          'x-zenvoket-event-type': 'invoice.paid',
+          'x-zenvoket-timestamp': String(ts - 1000),
+          'x-zenvoket-signature': sig,
         },
         secrets: [secret],
       })
