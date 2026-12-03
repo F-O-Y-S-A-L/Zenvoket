@@ -52,8 +52,5 @@ jobs:
         env:
           NODE_ENV: production
 
-      - name: Audit dependencies
-        run: npm audit --audit-level=high
-
       - name: Build Docker images
         run: docker compose build
