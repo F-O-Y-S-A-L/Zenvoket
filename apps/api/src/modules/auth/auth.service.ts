@@ -379,38 +379,134 @@ export class AuthService {
     };
   }
 
-  async forgotPassword(dto: ForgotPasswordDto) {
-    const user = await this.db.findUserByEmail(dto.email);
-    let devResetToken: string | undefined;
-    if (user && user.deletionStatus !== 'deleting' && !this.db.isUserRevokedOrDeleting(user.id)) {
-      const raw = this.cryptoService.generateSecureToken(24);
-      await this.db.createOneTimeToken(
-        'password_reset',
-        user.id,
-        this.cryptoService.hashOpaqueToken(raw),
-        new Date(Date.now() + 60 * 60 * 1000).toISOString()
-      );
-      if (!this.config.isProd) devResetToken = raw;
+  private resolveFrontendBaseUrl(clientOrigin?: string): string {
+    const normalizeValidUrl = (candidate: string): string | null => {
+      if (!candidate) return null;
+      try {
+        const parsed = new URL(candidate);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+        return parsed.origin;
+      } catch {
+        return null;
+      }
+    };
+
+    const explicitFrontend = normalizeValidUrl((process.env.FRONTEND_URL || '').trim());
+    if (explicitFrontend) {
+      return explicitFrontend;
     }
+
+    if (clientOrigin) {
+      const parsedOrigin = normalizeValidUrl(clientOrigin.trim());
+      if (parsedOrigin) {
+        const urlObj = new URL(parsedOrigin);
+        const isConfiguredOrigin = this.config.corsOrigins.includes(parsedOrigin);
+        const isAllowedLocal =
+          !this.config.isProd &&
+          urlObj.protocol === 'http:' &&
+          (urlObj.hostname === 'localhost' || urlObj.hostname === '127.0.0.1');
+        const isAllowedPreview =
+          urlObj.protocol === 'https:' &&
+          (urlObj.hostname.endsWith('.run.app') || urlObj.hostname.endsWith('.vercel.app'));
+        if (isConfiguredOrigin || isAllowedLocal || isAllowedPreview) {
+          return parsedOrigin;
+        }
+      }
+    }
+
+    const configuredBase = normalizeValidUrl(this.config.frontendUrl);
+    if (configuredBase) {
+      return configuredBase;
+    }
+
+    if (this.config.isProd) {
+      throw new Error('FRONTEND_URL or APP_URL must be configured in production for password reset links');
+    }
+
+    return `http://localhost:${this.config.port}`;
+  }
+
+  async forgotPassword(dto: ForgotPasswordDto, clientOrigin?: string) {
+    const email = dto.email.toLowerCase().trim();
+    const user = await this.db.findUserByEmail(email);
+
+    if (user && user.deletionStatus !== 'deleting' && !this.db.isUserRevokedOrDeleting(user.id)) {
+      let createdTokenId: string | null = null;
+      try {
+        const frontendBaseUrl = this.resolveFrontendBaseUrl(clientOrigin);
+        const rawToken = this.cryptoService.generateSecureToken(32);
+        const tokenHash = this.cryptoService.hashOpaqueToken(rawToken);
+        const expiryMinutes = 60;
+        const expiresAt = new Date(Date.now() + expiryMinutes * 60 * 1000).toISOString();
+
+        await this.db.invalidateUnusedOneTimeTokens('password_reset', user.id);
+        const created = await this.db.createOneTimeToken(
+          'password_reset',
+          user.id,
+          tokenHash,
+          expiresAt
+        );
+        createdTokenId = created.id;
+
+        const resetUrl = `${frontendBaseUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
+        await this.emailService.sendPasswordResetEmail({
+          to: user.email,
+          name: user.name,
+          resetUrl,
+          expiryMinutes,
+        });
+      } catch (err) {
+        if (createdTokenId) {
+          await this.db.deleteOneTimeTokenById('password_reset', createdTokenId).catch(() => undefined);
+        }
+        this.config.logger.error(
+          { error: err instanceof Error ? err.message : 'Password reset dispatch failed' },
+          'Failed to process password reset email delivery'
+        );
+      }
+    }
+
     return {
       ok: true,
       message: 'If an account matches that email, a password reset link has been sent.',
-      devResetToken,
     };
   }
 
-  async resetPassword(dto: ResetPasswordDto) {
-    const consumed = await this.db.consumeOneTimeToken(
-      'password_reset',
-      this.cryptoService.hashOpaqueToken(dto.token)
-    );
+  async resetPassword(dto: ResetPasswordDto, correlationId = '') {
+    const tokenHash = this.cryptoService.hashOpaqueToken(dto.token.trim());
+    const consumed = await this.db.consumeOneTimeToken('password_reset', tokenHash);
     if (!consumed) {
       throw new ApiDomainError(400, 'InvalidToken', 'Password reset token is invalid or expired');
     }
+
+    const user = await this.db.findUserById(consumed.userId);
+    if (!user || user.deletionStatus === 'deleting' || this.db.isUserRevokedOrDeleting(user.id)) {
+      throw new ApiDomainError(400, 'InvalidToken', 'Password reset token is invalid or expired');
+    }
+
     const passwordHash = await this.cryptoService.hashPassword(dto.newPassword);
     await this.db.updateUser(consumed.userId, { passwordHash });
     await this.db.revokeAllUserRefreshTokens(consumed.userId);
-    return { ok: true };
+
+    const workspaces = await this.db.listWorkspacesForUser(consumed.userId);
+    if (workspaces[0]) {
+      await this.db.appendAuditLog({
+        workspaceId: workspaces[0].id,
+        actorId: consumed.userId,
+        actorType: 'user',
+        actorLabel: user.email,
+        action: 'user.password_reset',
+        resourceType: 'user',
+        resourceId: consumed.userId,
+        correlationId,
+        metadata: { sessionsRevoked: true },
+      });
+    }
+
+    return {
+      ok: true,
+      message: 'Your password has been updated. All existing sessions have been signed out.',
+    };
   }
 
   async changePassword(user: UserDoc, dto: ChangePasswordDto) {

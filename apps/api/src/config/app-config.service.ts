@@ -22,6 +22,10 @@ export class AppConfigService {
           '*.keyHash',
           '*.signingSecret',
           '*.tokenHash',
+          '*.resetToken',
+          '*.resetUrl',
+          '*.newPassword',
+          '*.confirmPassword',
           '*.otp',
           '*.otpHash',
           '*.smtpPass',
@@ -57,6 +61,11 @@ export class AppConfigService {
 
   get publicUrl(): string {
     return this.appUrl;
+  }
+
+  get frontendUrl(): string {
+    const dyn = (process.env.FRONTEND_URL || '').trim().replace(/\/+$/, '');
+    return dyn || this.cfg.frontendUrl || this.appUrl;
   }
 
   get corsOrigins(): string[] {

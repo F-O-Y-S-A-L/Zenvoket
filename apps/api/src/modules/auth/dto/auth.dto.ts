@@ -43,10 +43,21 @@ export const forgotPasswordSchema = z.object({
   email: z.string().email(),
 });
 
-export const resetPasswordSchema = z.object({
-  token: z.string().min(10),
-  newPassword: passwordRule,
-});
+export const resetPasswordSchema = z
+  .object({
+    token: z.string().trim().min(10, 'Password reset token is invalid or missing'),
+    newPassword: passwordRule,
+    confirmPassword: z.string().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.confirmPassword !== undefined && data.confirmPassword !== data.newPassword) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['confirmPassword'],
+        message: 'Passwords do not match',
+      });
+    }
+  });
 
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1),

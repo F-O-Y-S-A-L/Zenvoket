@@ -160,13 +160,22 @@
         </button>
       </form>
 
-      <button
-        type="button"
-        @click="toggleMode"
-        class="text-xs text-indigo-400 hover:underline"
-      >
-        {{ mode === 'login' ? 'Need an account? Register' : 'Already registered? Sign in' }}
-      </button>
+      <div class="flex items-center justify-between gap-2 text-xs">
+        <button
+          type="button"
+          @click="toggleMode"
+          class="text-indigo-400 hover:underline"
+        >
+          {{ mode === 'login' ? 'Need an account? Register' : 'Already registered? Sign in' }}
+        </button>
+        <NuxtLink
+          v-if="mode === 'login'"
+          to="/forgot-password"
+          class="text-indigo-400 hover:underline"
+        >
+          Forgot password?
+        </NuxtLink>
+      </div>
     </div>
   </div>
 </template>

@@ -98,6 +98,7 @@ export default function App() {
     expiresAt: string;
     resendAvailableAt: string;
   } | null>(null);
+  const [initialResetToken, setInitialResetToken] = useState<string>('');
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const userMenuRef = useRef<HTMLDivElement | null>(null);
@@ -151,6 +152,26 @@ export default function App() {
 
   useEffect(() => {
     void (async () => {
+      const normalizedPath = window.location.pathname.replace(/\/+$/, '') || '/';
+      const searchParams = new URLSearchParams(window.location.search);
+      const urlResetToken = (searchParams.get('token') || searchParams.get('reset_token') || '').trim();
+
+      if (normalizedPath === '/reset-password' || Boolean(urlResetToken)) {
+        if (urlResetToken) {
+          setInitialResetToken(urlResetToken);
+        }
+        window.history.replaceState({}, '', '/reset-password');
+        setRoute('reset-password');
+        setBooting(false);
+        return;
+      }
+
+      if (normalizedPath === '/forgot-password') {
+        setRoute('forgot-password');
+        setBooting(false);
+        return;
+      }
+
       try {
         const restored = await restoreSessionOnBoot();
         if (restored) {
@@ -188,6 +209,12 @@ export default function App() {
   const handleNavigate = (next: RouteId) => {
     setMobileMenuOpen(false);
     setUserMenuOpen(false);
+    if (next !== 'reset-password') {
+      setInitialResetToken('');
+    }
+    if (window.location.pathname !== '/') {
+      window.history.replaceState({}, '', '/');
+    }
     if (!PUBLIC_ROUTES.has(next) && !user) {
       setRoute('login');
       return;
@@ -265,6 +292,8 @@ export default function App() {
         <AuthPages
           mode={route}
           pendingVerification={pendingVerification}
+          initialResetToken={initialResetToken}
+          onClearResetToken={() => setInitialResetToken('')}
           onPendingVerification={(pending) => {
             setPendingVerification(pending);
             setRoute('verify-otp');

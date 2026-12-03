@@ -257,4 +257,57 @@ describe('SSRF Protection & Header Redaction', () => {
     expect(rendered.text).toContain(sampleOtp);
     expect(rendered.text).toContain('10 minutes');
   });
+
+  it('renders Zenvoket password reset email safely, enforces SMTP credential pairing, and confirms no dev reset token UI exists', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { renderPasswordResetEmail } = await import(
+      '../../apps/api/src/infrastructure/mail/email.service.ts'
+    );
+    const { loadConfig } = await import('../../packages/config/src/index.ts');
+
+    const resetUrl = 'https://app.zenvoket.example/reset-password?token=tok_secure_1234567890';
+    const rendered = renderPasswordResetEmail({
+      name: 'Ada <img src=x onerror=alert(1)>',
+      resetUrl,
+      expiryMinutes: 60,
+    });
+
+    expect(rendered.subject).toBe('Reset Your Zenvoket Password');
+    expect(rendered.html).toContain('Zenvoket');
+    expect(rendered.html).toContain('Reset Password');
+    expect(rendered.html).toContain(resetUrl);
+    expect(rendered.html).toContain('60 minutes');
+    expect(rendered.html).toContain('safely ignore this email');
+    expect(rendered.html).not.toContain('<img src=x');
+    expect(rendered.text).toContain(resetUrl);
+    expect(rendered.text).toContain('60 minutes');
+    expect(rendered.text).toContain('safely ignore this email');
+
+    expect(() =>
+      renderPasswordResetEmail({
+        name: 'Ada',
+        resetUrl: 'javascript:alert(1)',
+        expiryMinutes: 60,
+      })
+    ).toThrow(/http or https/i);
+
+    expect(() =>
+      loadConfig({
+        NODE_ENV: 'development',
+        SMTP_HOST: 'smtp.gmail.com',
+        SMTP_USER: 'mailer@zenvoket.example',
+      })
+    ).toThrow(/SMTP_USER and SMTP_PASS/i);
+
+    const landingAuthSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'apps/dashboard-react/src/views/LandingAndAuth.tsx'),
+      'utf8'
+    );
+    expect(landingAuthSource).not.toContain('Dev Mode Reset Token:');
+    expect(landingAuthSource).not.toContain('setDevTokenNotice');
+    expect(landingAuthSource).not.toContain('devResetToken');
+    expect(landingAuthSource).toContain('auth-confirm-password');
+    expect(landingAuthSource).toContain('Password strength');
+  });
 });

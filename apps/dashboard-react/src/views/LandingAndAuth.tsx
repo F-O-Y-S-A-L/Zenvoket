@@ -306,6 +306,8 @@ function formatCountdown(seconds: number): string {
 export function AuthPages({
   mode,
   pendingVerification,
+  initialResetToken,
+  onClearResetToken,
   onPendingVerification,
   onNavigate,
   onAuthSuccess,
@@ -313,6 +315,8 @@ export function AuthPages({
 }: {
   mode: 'register' | 'verify-otp' | 'login' | 'verify-email' | 'forgot-password' | 'reset-password';
   pendingVerification?: PendingVerificationState | null;
+  initialResetToken?: string;
+  onClearResetToken?: () => void;
   onPendingVerification?: (pending: PendingVerificationState) => void;
   onNavigate: (route: RouteId) => void;
   onAuthSuccess: (user: User, workspaces?: Workspace[]) => void;
@@ -321,12 +325,16 @@ export function AuthPages({
   const [name, setName] = useState('');
   const [email, setEmail] = useState(pendingVerification?.email || '');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [token, setToken] = useState('');
+  const [resetToken, setResetToken] = useState(initialResetToken || '');
+  const [forgotSuccessMessage, setForgotSuccessMessage] = useState<string | null>(null);
+  const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [resendBusy, setResendBusy] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [devTokenNotice, setDevTokenNotice] = useState<string | null>(null);
   const [pendingCredentials, setPendingCredentials] = useState<{
     name: string;
     email: string;
@@ -511,9 +519,23 @@ export function AuthPages({
   }, [pendingVerification?.email]);
 
   React.useEffect(() => {
+    if (initialResetToken) {
+      setResetToken(initialResetToken);
+    }
+  }, [initialResetToken]);
+
+  React.useEffect(() => {
     setError(null);
+    setForgotSuccessMessage(null);
+    setResetSuccessMessage(null);
+    setConfirmPassword('');
+    setShowPassword(false);
+    setShowConfirmPassword(false);
     verifyInFlightRef.current = false;
     lastAttemptedOtpRef.current = null;
+    if (mode === 'reset-password') {
+      setPassword('');
+    }
     if (mode === 'verify-otp') {
       setOtpDigits(['', '', '', '', '', '']);
       setNowMs(Date.now());
@@ -522,6 +544,14 @@ export function AuthPages({
       }, 30);
     }
   }, [mode]);
+
+  React.useEffect(() => {
+    if (!resetSuccessMessage) return;
+    const timer = window.setTimeout(() => {
+      onNavigate('login');
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [resetSuccessMessage, onNavigate]);
 
   React.useEffect(() => {
     if (mode !== 'verify-otp') return;
@@ -806,7 +836,7 @@ export function AuthPages({
         onNotify('success', 'Email verified', 'Your account email is now verified.');
         onNavigate('dashboard');
       } else if (mode === 'forgot-password') {
-        const res = await apiRequest<{ message: string; devResetToken?: string }>(
+        const res = await apiRequest<{ ok: boolean; message: string }>(
           '/auth/forgot-password',
           {
             method: 'POST',
@@ -814,16 +844,41 @@ export function AuthPages({
             skipRefresh: true,
           }
         );
-        setDevTokenNotice(res.devResetToken || null);
-        onNotify('info', 'Reset requested', res.message);
+        setForgotSuccessMessage(res.message);
+        onNotify('info', 'Reset link sent', res.message);
       } else if (mode === 'reset-password') {
-        await apiRequest('/auth/reset-password', {
+        const cleanToken = resetToken.trim();
+        if (!cleanToken || cleanToken.length < 10) {
+          setError('Reset token is missing or invalid. Please open the link from your password reset email.');
+          return;
+        }
+        if (
+          password.length < 8 ||
+          !/[A-Z]/.test(password) ||
+          !/[a-z]/.test(password) ||
+          !/[0-9]/.test(password)
+        ) {
+          setError('Password must be at least 8 characters and include uppercase, lowercase, and a number.');
+          return;
+        }
+        if (password !== confirmPassword) {
+          setError('Passwords do not match.');
+          return;
+        }
+        const res = await apiRequest<{ ok: boolean; message?: string }>('/auth/reset-password', {
           method: 'POST',
-          body: { token, newPassword: password },
+          body: { token: cleanToken, newPassword: password, confirmPassword },
           skipRefresh: true,
         });
+        setAuthTokens(null, null);
+        setPassword('');
+        setConfirmPassword('');
+        setResetToken('');
+        onClearResetToken?.();
+        const successMsg =
+          res.message || 'Your password has been updated. Redirecting you to sign in...';
+        setResetSuccessMessage(successMsg);
         onNotify('success', 'Password updated', 'You can now sign in with your new password.');
-        onNavigate('login');
       }
     } catch (err) {
       const apiErr = err as { status?: number; code?: string; data?: Record<string, unknown>; message?: string };
@@ -890,9 +945,36 @@ export function AuthPages({
     'verify-otp': 'Enter the 6-digit security code sent to complete account creation.',
     login: 'Access your webhook pipelines, logs, and delivery inspector.',
     'verify-email': 'Confirm ownership of your account email address.',
-    'forgot-password': 'Request a one-time password recovery token.',
-    'reset-password': 'Enter your one-time token and a strong replacement password.',
+    'forgot-password': 'Enter your email to receive a 60-minute single-use reset link.',
+    'reset-password': 'Choose a strong new password for your account.',
   };
+
+  const passwordChecks = {
+    minLength: password.length >= 8,
+    hasUpper: /[A-Z]/.test(password),
+    hasLower: /[a-z]/.test(password),
+    hasNumber: /[0-9]/.test(password),
+  };
+  const passwordCoreScore =
+    Number(passwordChecks.minLength) +
+    Number(passwordChecks.hasUpper) +
+    Number(passwordChecks.hasLower) +
+    Number(passwordChecks.hasNumber);
+  const passwordBonus = password.length >= 12 || /[^A-Za-z0-9]/.test(password);
+  const passwordStrengthLabel =
+    password.length === 0
+      ? ''
+      : passwordCoreScore < 3
+        ? 'Weak'
+        : passwordCoreScore < 4
+          ? 'Fair'
+          : passwordBonus
+            ? 'Strong'
+            : 'Good';
+  const hasValidResetToken = resetToken.trim().length >= 10;
+  const passwordsMatch = confirmPassword.length > 0 && password === confirmPassword;
+  const resetFormReady =
+    hasValidResetToken && passwordCoreScore === 4 && password === confirmPassword && !resetSuccessMessage;
 
   return (
     <div className="min-h-screen bg-[#FAFAFA] dark:bg-[#09090B] flex flex-col justify-center py-12 px-4 sm:px-6">
@@ -1115,7 +1197,7 @@ export function AuthPages({
               </div>
             )}
 
-            {(mode === 'verify-email' || mode === 'reset-password') && (
+            {mode === 'verify-email' && (
               <div>
                 <FieldLabel htmlFor="auth-token">One-time token</FieldLabel>
                 <input
@@ -1124,9 +1206,27 @@ export function AuthPages({
                   required
                   value={token}
                   onChange={(e) => setToken(e.target.value)}
-                  placeholder="Paste verification or reset token"
+                  placeholder="Paste verification token"
                   className={`${inputBaseClass} font-mono`}
                 />
+              </div>
+            )}
+
+            {mode === 'reset-password' && !hasValidResetToken && !resetSuccessMessage && (
+              <div
+                role="alert"
+                className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3.5 py-3 text-xs text-[#DC2626] dark:text-[#EF4444] space-y-2"
+              >
+                <p className="font-medium">
+                  Reset token is missing or invalid. Please open the password reset link from your email.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('forgot-password')}
+                  className="text-[#8B5CF6] hover:underline font-medium cursor-pointer"
+                >
+                  Request a new password reset link
+                </button>
               </div>
             )}
 
@@ -1140,6 +1240,7 @@ export function AuthPages({
                     id="auth-password"
                     type={showPassword ? 'text' : 'password'}
                     required
+                    disabled={mode === 'reset-password' && (!hasValidResetToken || Boolean(resetSuccessMessage))}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Min 8 chars, upper, lower & digit"
@@ -1154,6 +1255,104 @@ export function AuthPages({
                     {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                   </button>
                 </div>
+
+                {mode === 'reset-password' && (
+                  <div className="mt-2.5 space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[#71717A] dark:text-[#A1A1AA]">Password strength</span>
+                      {passwordStrengthLabel && (
+                        <span
+                          className={`font-medium ${
+                            passwordStrengthLabel === 'Strong'
+                              ? 'text-[#059669] dark:text-[#10B981]'
+                              : passwordStrengthLabel === 'Good'
+                                ? 'text-[#2563EB] dark:text-[#60A5FA]'
+                                : passwordStrengthLabel === 'Fair'
+                                  ? 'text-[#D97706] dark:text-[#F59E0B]'
+                                  : 'text-[#DC2626] dark:text-[#EF4444]'
+                          }`}
+                        >
+                          {passwordStrengthLabel}
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5" aria-hidden="true">
+                      {[1, 2, 3, 4].map((segment) => {
+                        const active =
+                          password.length > 0 &&
+                          (passwordCoreScore >= segment ||
+                            (segment === 4 && passwordCoreScore === 4 && passwordBonus));
+                        const color =
+                          passwordStrengthLabel === 'Strong'
+                            ? 'bg-[#10B981]'
+                            : passwordStrengthLabel === 'Good'
+                              ? 'bg-[#3B82F6]'
+                              : passwordStrengthLabel === 'Fair'
+                                ? 'bg-[#F59E0B]'
+                                : 'bg-[#EF4444]';
+                        return (
+                          <div
+                            key={segment}
+                            className={`h-1 rounded-full transition-colors ${
+                              active ? color : 'bg-[#E4E4E7] dark:bg-[#27272A]'
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
+                    <ul className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
+                      <li className={passwordChecks.minLength ? 'text-[#059669] dark:text-[#10B981]' : ''}>
+                        {passwordChecks.minLength ? '✓' : '•'} 8+ characters
+                      </li>
+                      <li className={passwordChecks.hasUpper ? 'text-[#059669] dark:text-[#10B981]' : ''}>
+                        {passwordChecks.hasUpper ? '✓' : '•'} Uppercase letter
+                      </li>
+                      <li className={passwordChecks.hasLower ? 'text-[#059669] dark:text-[#10B981]' : ''}>
+                        {passwordChecks.hasLower ? '✓' : '•'} Lowercase letter
+                      </li>
+                      <li className={passwordChecks.hasNumber ? 'text-[#059669] dark:text-[#10B981]' : ''}>
+                        {passwordChecks.hasNumber ? '✓' : '•'} Number (0-9)
+                      </li>
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {mode === 'reset-password' && (
+              <div>
+                <FieldLabel htmlFor="auth-confirm-password">Confirm new password</FieldLabel>
+                <div className="relative">
+                  <input
+                    id="auth-confirm-password"
+                    type={showConfirmPassword ? 'text' : 'password'}
+                    required
+                    disabled={!hasValidResetToken || Boolean(resetSuccessMessage)}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter your new password"
+                    className={`${inputBaseClass} pr-10`}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowConfirmPassword((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] p-1 cursor-pointer"
+                    aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                  >
+                    {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+                {confirmPassword.length > 0 && (
+                  <p
+                    className={`mt-1.5 text-[11px] font-medium ${
+                      passwordsMatch
+                        ? 'text-[#059669] dark:text-[#10B981]'
+                        : 'text-[#DC2626] dark:text-[#EF4444]'
+                    }`}
+                  >
+                    {passwordsMatch ? 'Passwords match' : 'Passwords do not match'}
+                  </p>
+                )}
               </div>
             )}
 
@@ -1166,19 +1365,33 @@ export function AuthPages({
               </div>
             )}
 
-            {devTokenNotice && (
-              <div className="rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 px-3 py-2.5 text-xs text-[#D97706] dark:text-[#F59E0B]">
-                <p className="font-medium">Dev Mode Reset Token:</p>
-                <code className="block mt-1 font-mono break-all select-all">{devTokenNotice}</code>
+            {mode === 'forgot-password' && forgotSuccessMessage && (
+              <div
+                role="status"
+                className="rounded-lg border border-[#10B981]/40 bg-[#10B981]/10 px-3.5 py-3 text-xs text-[#059669] dark:text-[#10B981] space-y-1.5"
+              >
+                <p className="font-semibold">Check your email inbox</p>
+                <p className="text-[#047857] dark:text-[#A7F3D0] leading-relaxed">
+                  {forgotSuccessMessage} Reset links expire after 60 minutes.
+                </p>
+              </div>
+            )}
+
+            {mode === 'reset-password' && resetSuccessMessage && (
+              <div
+                role="status"
+                className="rounded-lg border border-[#10B981]/40 bg-[#10B981]/10 px-3.5 py-3 text-xs text-[#059669] dark:text-[#10B981] space-y-1.5"
+              >
+                <p className="font-semibold">Password reset successful</p>
+                <p className="text-[#047857] dark:text-[#A7F3D0] leading-relaxed">
+                  {resetSuccessMessage}
+                </p>
                 <button
                   type="button"
-                  onClick={() => {
-                    setToken(devTokenNotice);
-                    onNavigate('reset-password');
-                  }}
-                  className="mt-2 text-[#8B5CF6] underline font-medium cursor-pointer"
+                  onClick={() => onNavigate('login')}
+                  className="text-[#8B5CF6] hover:underline font-medium cursor-pointer"
                 >
-                  Continue to Reset Password
+                  Continue to sign in now
                 </button>
               </div>
             )}
@@ -1202,7 +1415,11 @@ export function AuthPages({
               <Button
                 type="submit"
                 variant="primary"
-                disabled={busy || oauthBusy !== null}
+                disabled={
+                  busy ||
+                  oauthBusy !== null ||
+                  (mode === 'reset-password' && !resetFormReady)
+                }
                 className="w-full h-10"
               >
                 {busy
@@ -1215,7 +1432,7 @@ export function AuthPages({
                         ? 'Verify Email'
                         : mode === 'forgot-password'
                           ? 'Send Reset Link'
-                          : 'Update Password'}
+                          : 'Reset Password'}
               </Button>
             )}
           </form>

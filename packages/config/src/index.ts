@@ -6,6 +6,7 @@ export interface zenvoketEnvConfig {
   port: number;
   appUrl: string;
   publicUrl: string;
+  frontendUrl: string;
   corsOrigins: string[];
   trustProxy: string;
   mongodbUri: string;
@@ -113,8 +114,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): zenvoketEnvCon
     : '';
   const publicUrl = rawPublic || vercelUrl || (isProd ? '' : `http://localhost:${port}`);
   const appUrl = publicUrl;
+  const rawFrontend = (env.FRONTEND_URL || '').trim().replace(/\/+$/, '');
+  const frontendUrl = rawFrontend || publicUrl;
   const rawMongoUri = env.MONGODB_URI?.trim() || '';
   const rawRedisUrl = env.REDIS_URL?.trim() || '';
+
+  const smtpHost = env.SMTP_HOST?.trim() || '';
+  const smtpUser = env.SMTP_USER?.trim() || '';
+  const smtpPass = env.SMTP_PASS?.trim() || '';
+  if (smtpHost && ((smtpUser && !smtpPass) || (!smtpUser && smtpPass))) {
+    throw new Error('SMTP_USER and SMTP_PASS must both be configured when authenticating with SMTP');
+  }
 
   return {
     nodeEnv,
@@ -122,6 +132,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): zenvoketEnvCon
     port,
     appUrl,
     publicUrl,
+    frontendUrl,
     corsOrigins: parseCorsOrigins(env.CORS_ORIGINS, publicUrl),
     trustProxy: env.TRUST_PROXY?.trim() || (isProd ? '1' : 'false'),
     mongodbUri: rawMongoUri || 'mongodb://localhost:27017/zenvoket?replicaSet=rs0',
@@ -141,11 +152,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): zenvoketEnvCon
     retentionDays: positiveInt(env.DATA_RETENTION_DAYS, 30),
     accessTokenTtlSeconds: 15 * 60,
     refreshTokenTtlSeconds: 7 * 24 * 60 * 60,
-    smtpHost: env.SMTP_HOST?.trim() || '',
+    smtpHost,
     smtpPort: positiveInt(env.SMTP_PORT, 587),
     smtpSecure: env.SMTP_SECURE === 'true',
-    smtpUser: env.SMTP_USER?.trim() || '',
-    smtpPass: env.SMTP_PASS?.trim() || '',
+    smtpUser,
+    smtpPass,
     emailFrom: env.EMAIL_FROM?.trim() || 'zenvoket <no-reply@zenvoket.dev>',
     otpExpiryMinutes: positiveInt(env.OTP_EXPIRY_MINUTES, 10),
     otpMaxAttempts: positiveInt(env.OTP_MAX_ATTEMPTS, 5),
