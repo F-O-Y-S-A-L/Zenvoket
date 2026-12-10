@@ -1,15 +1,20 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
-import { Inject, Injectable, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import mongoose from 'mongoose';
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import {
+  Inject,
+  Injectable,
+  type OnModuleDestroy,
+  type OnModuleInit,
+} from "@nestjs/common";
+import mongoose from "mongoose";
 import {
   ConflictError,
   NotFoundError,
   OtpVerificationError,
   PendingRegistrationExistsError,
   type OtpErrorCode,
-} from '../../common/errors.js';
+} from "../../common/errors.js";
 import type {
   AccountDeletionExecutionHooks,
   AccountDeletionPreflight,
@@ -35,14 +40,17 @@ import type {
   WorkspaceInvitationDoc,
   WorkspaceMembershipDoc,
   WorkspaceRole,
-} from '../../common/types.js';
-import { AppConfigService } from '../../config/app-config.service.js';
-import { Models } from './schemas.js';
+} from "../../common/types.js";
+import { AppConfigService } from "../../config/app-config.service.js";
+import { Models } from "./schemas.js";
 
-export function matchesEventType(subscriptions: string[], eventType: string): boolean {
+export function matchesEventType(
+  subscriptions: string[],
+  eventType: string,
+): boolean {
   for (const pattern of subscriptions) {
-    if (pattern === '*' || pattern === eventType) return true;
-    if (pattern.endsWith('.*')) {
+    if (pattern === "*" || pattern === eventType) return true;
+    if (pattern.endsWith(".*")) {
       const prefix = pattern.slice(0, -1);
       if (eventType.startsWith(prefix)) return true;
     }
@@ -95,13 +103,16 @@ function emptySnapshot(): LocalSnapshot {
 function stripMongoFields<T>(doc: unknown): T {
   if (!doc) return doc as T;
   const obj =
-    typeof (doc as { toObject?: () => Record<string, unknown> }).toObject === 'function'
+    typeof (doc as { toObject?: () => Record<string, unknown> }).toObject ===
+    "function"
       ? (doc as { toObject: () => Record<string, unknown> }).toObject()
       : { ...(doc as Record<string, unknown>) };
   delete obj._id;
   delete obj.__v;
-  if (obj.createdAt instanceof Date) obj.createdAt = obj.createdAt.toISOString();
-  if (obj.updatedAt instanceof Date) obj.updatedAt = obj.updatedAt.toISOString();
+  if (obj.createdAt instanceof Date)
+    obj.createdAt = obj.createdAt.toISOString();
+  if (obj.updatedAt instanceof Date)
+    obj.updatedAt = obj.updatedAt.toISOString();
   return obj as T;
 }
 
@@ -113,11 +124,13 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private snapshot: LocalSnapshot = emptySnapshot();
   private txMutex: Promise<void> = Promise.resolve();
   private revokedUserIds = new Set<string>();
-  private persistPath = path.resolve(process.cwd(), '.zenvoket-dev-store.json');
+  private persistPath = path.resolve(process.cwd(), ".zenvoket-dev-store.json");
   private persistTimer: NodeJS.Timeout | null = null;
   private pendingCleanupTimer: NodeJS.Timeout | null = null;
 
-  constructor(@Inject(AppConfigService) private readonly config: AppConfigService) {}
+  constructor(
+    @Inject(AppConfigService) private readonly config: AppConfigService,
+  ) {}
 
   private get persistEnabled(): boolean {
     return !this.config.disableDiskStore;
@@ -155,13 +168,20 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         this.mongoReplicaSet = Boolean(hello?.setName);
         if (!this.mongoReplicaSet) {
           this.config.logger.warn(
-            'Connected to MongoDB, but replica set was not detected. Multi-document transactions require a replica set.'
+            "Connected to MongoDB, but replica set was not detected. Multi-document transactions require a replica set.",
           );
         } else {
-          this.config.logger.info({ setName: hello?.setName }, 'Connected to MongoDB replica set');
+          this.config.logger.info(
+            { setName: hello?.setName },
+            "Connected to MongoDB replica set",
+          );
         }
         this.useMongo = true;
-        await Promise.all(Object.values(Models).map((m) => m.syncIndexes().catch(() => undefined)));
+        await Promise.all(
+          Object.values(Models).map((m) =>
+            m.syncIndexes().catch(() => undefined),
+          ),
+        );
         await this.purgeExpiredPendingRegistrations().catch(() => undefined);
         startCleanupTimer();
         return;
@@ -171,28 +191,30 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         }
         this.config.logger.warn(
           { err: (err as Error).message },
-          'MongoDB connection failed; activating local ACID fallback'
+          "MongoDB connection failed; activating local ACID fallback",
         );
       }
     } else if (this.config.isProd) {
-      throw new Error('MONGODB_URI is required in production');
+      throw new Error("MONGODB_URI is required in production");
     }
 
     if (this.persistEnabled && fs.existsSync(this.persistPath)) {
       try {
-        const raw = fs.readFileSync(this.persistPath, 'utf8');
+        const raw = fs.readFileSync(this.persistPath, "utf8");
         const parsed = JSON.parse(raw) as Partial<LocalSnapshot>;
         this.snapshot = { ...emptySnapshot(), ...parsed };
       } catch (err) {
         this.config.logger.warn(
           { err: (err as Error).message },
-          'Failed to load dev store snapshot; starting clean'
+          "Failed to load dev store snapshot; starting clean",
         );
       }
     }
     await this.purgeExpiredPendingRegistrations().catch(() => undefined);
     startCleanupTimer();
-    this.config.logger.info('zenvoket store initialized in local ACID transactional fallback mode');
+    this.config.logger.info(
+      "zenvoket store initialized in local ACID transactional fallback mode",
+    );
   }
 
   async close(): Promise<void> {
@@ -221,11 +243,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   getRuntimeInfo(): {
-    mode: 'mongodb' | 'local-acid-fallback';
+    mode: "mongodb" | "local-acid-fallback";
     replicaSetTransactions: boolean;
   } {
     return {
-      mode: this.useMongo ? 'mongodb' : 'local-acid-fallback',
+      mode: this.useMongo ? "mongodb" : "local-acid-fallback",
       replicaSetTransactions: this.useMongo ? this.mongoReplicaSet : true,
     };
   }
@@ -249,7 +271,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private flushSync(): void {
     if (this.useMongo || !this.persistEnabled) return;
     try {
-      fs.writeFileSync(this.persistPath, JSON.stringify(this.snapshot), 'utf8');
+      fs.writeFileSync(this.persistPath, JSON.stringify(this.snapshot), "utf8");
     } catch {
       // ignore non-critical dev persistence write failures
     }
@@ -277,16 +299,21 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   // ---------------- USERS, PENDING REGISTRATIONS & AUTH ----------------
 
-  async purgeExpiredPendingRegistrations(nowIso = new Date().toISOString()): Promise<number> {
+  async purgeExpiredPendingRegistrations(
+    nowIso = new Date().toISOString(),
+  ): Promise<number> {
     if (this.useMongo) {
-      const res = await Models.PendingRegistration.deleteMany({ otpExpiresAt: { $lte: nowIso } });
+      const res = await Models.PendingRegistration.deleteMany({
+        otpExpiresAt: { $lte: nowIso },
+      });
       return res.deletedCount || 0;
     }
     return this.runSerialized(async () => {
       const before = this.snapshot.pendingRegistrations.length;
-      this.snapshot.pendingRegistrations = this.snapshot.pendingRegistrations.filter(
-        (p) => p.otpExpiresAt > nowIso
-      );
+      this.snapshot.pendingRegistrations =
+        this.snapshot.pendingRegistrations.filter(
+          (p) => p.otpExpiresAt > nowIso,
+        );
       return before - this.snapshot.pendingRegistrations.length;
     });
   }
@@ -305,7 +332,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     await this.purgeExpiredPendingRegistrations(now);
 
     const doc: PendingRegistrationDoc = {
-      id: `preg_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      id: `preg_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
       email,
       name: params.name.trim(),
       passwordHash: params.passwordHash,
@@ -321,9 +348,12 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     if (this.useMongo) {
       const existingUser = await Models.User.findOne({ email }).lean();
-      if (existingUser) throw new ConflictError('An account with this email already exists');
+      if (existingUser)
+        throw new ConflictError("An account with this email already exists");
 
-      const existingPending = await Models.PendingRegistration.findOne({ email }).lean<PendingRegistrationDoc | null>();
+      const existingPending = await Models.PendingRegistration.findOne({
+        email,
+      }).lean<PendingRegistrationDoc | null>();
       if (existingPending) {
         throw new PendingRegistrationExistsError({
           email,
@@ -333,12 +363,19 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       }
 
       try {
-        const retentionExpiresAt = new Date(Date.parse(params.otpExpiresAt) + 24 * 60 * 60 * 1000);
-        await Models.PendingRegistration.create({ ...doc, expiresAtDate: retentionExpiresAt });
+        const retentionExpiresAt = new Date(
+          Date.parse(params.otpExpiresAt) + 24 * 60 * 60 * 1000,
+        );
+        await Models.PendingRegistration.create({
+          ...doc,
+          expiresAtDate: retentionExpiresAt,
+        });
         return doc;
       } catch (err: unknown) {
         if ((err as { code?: number })?.code === 11000) {
-          const racedPending = await Models.PendingRegistration.findOne({ email }).lean<PendingRegistrationDoc | null>();
+          const racedPending = await Models.PendingRegistration.findOne({
+            email,
+          }).lean<PendingRegistrationDoc | null>();
           if (racedPending && racedPending.otpExpiresAt > now) {
             throw new PendingRegistrationExistsError({
               email,
@@ -348,11 +385,16 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           }
           if (racedPending && racedPending.otpExpiresAt <= now) {
             await Models.PendingRegistration.deleteOne({ id: racedPending.id });
-            const retentionExpiresAt = new Date(Date.parse(params.otpExpiresAt) + 24 * 60 * 60 * 1000);
-            await Models.PendingRegistration.create({ ...doc, expiresAtDate: retentionExpiresAt });
+            const retentionExpiresAt = new Date(
+              Date.parse(params.otpExpiresAt) + 24 * 60 * 60 * 1000,
+            );
+            await Models.PendingRegistration.create({
+              ...doc,
+              expiresAtDate: retentionExpiresAt,
+            });
             return doc;
           }
-          throw new ConflictError('An account with this email already exists');
+          throw new ConflictError("An account with this email already exists");
         }
         throw err;
       }
@@ -360,9 +402,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     return this.runSerialized(async () => {
       if (this.snapshot.users.some((u) => u.email === email)) {
-        throw new ConflictError('An account with this email already exists');
+        throw new ConflictError("An account with this email already exists");
       }
-      const existingIdx = this.snapshot.pendingRegistrations.findIndex((p) => p.email === email);
+      const existingIdx = this.snapshot.pendingRegistrations.findIndex(
+        (p) => p.email === email,
+      );
       if (existingIdx !== -1) {
         const existingPending = this.snapshot.pendingRegistrations[existingIdx];
         if (existingPending.otpExpiresAt > now) {
@@ -386,17 +430,24 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     await this.runSerialized(async () => {
-      this.snapshot.pendingRegistrations = this.snapshot.pendingRegistrations.filter((p) => p.email !== norm);
+      this.snapshot.pendingRegistrations =
+        this.snapshot.pendingRegistrations.filter((p) => p.email !== norm);
     });
   }
 
-  async findPendingRegistrationByEmail(email: string): Promise<PendingRegistrationDoc | null> {
+  async findPendingRegistrationByEmail(
+    email: string,
+  ): Promise<PendingRegistrationDoc | null> {
     const norm = email.toLowerCase().trim();
     if (this.useMongo) {
-      const found = await Models.PendingRegistration.findOne({ email: norm }).lean();
+      const found = await Models.PendingRegistration.findOne({
+        email: norm,
+      }).lean();
       return found ? stripMongoFields<PendingRegistrationDoc>(found) : null;
     }
-    const found = this.snapshot.pendingRegistrations.find((p) => p.email === norm);
+    const found = this.snapshot.pendingRegistrations.find(
+      (p) => p.email === norm,
+    );
     return found ? structuredClone(found) : null;
   }
 
@@ -408,35 +459,45 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }): Promise<PendingRegistrationDoc> {
     const email = params.email.toLowerCase().trim();
     const now = new Date().toISOString();
-    const retentionCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+    const retentionCutoff = new Date(
+      Date.now() - 24 * 60 * 60 * 1000,
+    ).toISOString();
     await this.purgeExpiredPendingRegistrations(retentionCutoff);
 
     if (this.useMongo) {
       const existingUser = await Models.User.findOne({ email }).lean();
       if (existingUser) {
-        throw new ConflictError('An account with this email is already verified');
+        throw new ConflictError(
+          "An account with this email is already verified",
+        );
       }
-      const pending = await Models.PendingRegistration.findOne({ email }).lean<PendingRegistrationDoc | null>();
+      const pending = await Models.PendingRegistration.findOne({
+        email,
+      }).lean<PendingRegistrationDoc | null>();
       if (!pending) {
         throw new OtpVerificationError(
-          'NotFound',
+          "NotFound",
           404,
-          'No active pending registration found for this email. Please register again.'
+          "No active pending registration found for this email. Please register again.",
         );
       }
       if (pending.resendAvailableAt > now) {
         const retryAfterSeconds = Math.max(
           1,
-          Math.ceil((Date.parse(pending.resendAvailableAt) - Date.now()) / 1000)
+          Math.ceil(
+            (Date.parse(pending.resendAvailableAt) - Date.now()) / 1000,
+          ),
         );
         throw new OtpVerificationError(
-          'CooldownActive',
+          "CooldownActive",
           429,
           `Please wait ${retryAfterSeconds}s before requesting another verification code.`,
-          { retryAfterSeconds }
+          { retryAfterSeconds },
         );
       }
-      const retentionExpiresAt = new Date(Date.parse(params.otpExpiresAt) + 24 * 60 * 60 * 1000);
+      const retentionExpiresAt = new Date(
+        Date.parse(params.otpExpiresAt) + 24 * 60 * 60 * 1000,
+      );
       const updated = await Models.PendingRegistration.findOneAndUpdate(
         { id: pending.id, resendAvailableAt: { $lte: now } },
         {
@@ -450,14 +511,14 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
             updatedAt: now,
           },
         },
-        { new: true }
+        { new: true },
       ).lean<PendingRegistrationDoc | null>();
       if (!updated) {
         throw new OtpVerificationError(
-          'CooldownActive',
+          "CooldownActive",
           429,
-          'Please wait before requesting another verification code.',
-          { retryAfterSeconds: this.config.otpResendCooldownSeconds }
+          "Please wait before requesting another verification code.",
+          { retryAfterSeconds: this.config.otpResendCooldownSeconds },
         );
       }
       return stripMongoFields<PendingRegistrationDoc>(updated);
@@ -465,26 +526,32 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     return this.runSerialized(async () => {
       if (this.snapshot.users.some((u) => u.email === email)) {
-        throw new ConflictError('An account with this email is already verified');
+        throw new ConflictError(
+          "An account with this email is already verified",
+        );
       }
-      const pending = this.snapshot.pendingRegistrations.find((p) => p.email === email);
+      const pending = this.snapshot.pendingRegistrations.find(
+        (p) => p.email === email,
+      );
       if (!pending) {
         throw new OtpVerificationError(
-          'NotFound',
+          "NotFound",
           404,
-          'No active pending registration found for this email. Please register again.'
+          "No active pending registration found for this email. Please register again.",
         );
       }
       if (pending.resendAvailableAt > now) {
         const retryAfterSeconds = Math.max(
           1,
-          Math.ceil((Date.parse(pending.resendAvailableAt) - Date.now()) / 1000)
+          Math.ceil(
+            (Date.parse(pending.resendAvailableAt) - Date.now()) / 1000,
+          ),
         );
         throw new OtpVerificationError(
-          'CooldownActive',
+          "CooldownActive",
           429,
           `Please wait ${retryAfterSeconds}s before requesting another verification code.`,
-          { retryAfterSeconds }
+          { retryAfterSeconds },
         );
       }
       pending.otpHash = params.newOtpHash;
@@ -500,23 +567,34 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   async verifyAndPromotePendingRegistration(params: {
     email: string;
     verifyOtp: (expectedHash: string) => boolean;
-  }): Promise<{ user: UserDoc; workspace: WorkspaceDoc; membership: WorkspaceMembershipDoc }> {
+  }): Promise<{
+    user: UserDoc;
+    workspace: WorkspaceDoc;
+    membership: WorkspaceMembershipDoc;
+  }> {
     const email = params.email.toLowerCase().trim();
     const now = new Date().toISOString();
 
     type Outcome =
-      | { ok: true; user: UserDoc; workspace: WorkspaceDoc; membership: WorkspaceMembershipDoc }
+      | {
+          ok: true;
+          user: UserDoc;
+          workspace: WorkspaceDoc;
+          membership: WorkspaceMembershipDoc;
+        }
       | {
           ok: false;
-          kind: 'conflict' | OtpErrorCode;
+          kind: "conflict" | OtpErrorCode;
           statusCode: number;
           message: string;
           remainingAttempts?: number;
         };
 
-    const buildPromotedDocs = (pending: Pick<PendingRegistrationDoc, 'email' | 'name' | 'passwordHash'>) => {
+    const buildPromotedDocs = (
+      pending: Pick<PendingRegistrationDoc, "email" | "name" | "passwordHash">,
+    ) => {
       const user: UserDoc = {
-        id: `usr_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        id: `usr_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
         email: pending.email,
         name: pending.name,
         passwordHash: pending.passwordHash,
@@ -528,12 +606,12 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       const baseSlug =
         pending.name
           .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-|-$/g, '') || 'workspace';
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "") || "workspace";
       const workspace: WorkspaceDoc = {
-        id: `ws_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        id: `ws_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
         name: `${pending.name}'s Workspace`,
-        slug: `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`,
+        slug: `${baseSlug}-${crypto.randomBytes(2).toString("hex")}`,
         ownerId: user.id,
         quotas: {
           maxEndpoints: 25,
@@ -547,10 +625,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         updatedAt: now,
       };
       const membership: WorkspaceMembershipDoc = {
-        id: `mem_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        id: `mem_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
         workspaceId: workspace.id,
         userId: user.id,
-        role: 'Owner',
+        role: "Owner",
         createdAt: now,
         updatedAt: now,
       };
@@ -559,39 +637,56 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     const unwrapOutcome = (outcome: Outcome) => {
       if (outcome.ok) {
-        return { user: outcome.user, workspace: outcome.workspace, membership: outcome.membership };
+        return {
+          user: outcome.user,
+          workspace: outcome.workspace,
+          membership: outcome.membership,
+        };
       }
-      if (outcome.kind === 'conflict') {
-        throw new ConflictError(outcome.message);
+
+      const failure = outcome as Extract<Outcome, { ok: false }>;
+
+      if (failure.kind === "conflict") {
+        throw new ConflictError(failure.message);
       }
-      throw new OtpVerificationError(outcome.kind, outcome.statusCode, outcome.message, {
-        remainingAttempts: outcome.remainingAttempts,
-      });
+
+      throw new OtpVerificationError(
+        failure.kind as OtpErrorCode,
+        failure.statusCode,
+        failure.message,
+        {
+          remainingAttempts: failure.remainingAttempts,
+        },
+      );
     };
 
     if (this.useMongo) {
-      const executeMongoPromote = async (session: mongoose.ClientSession | null): Promise<Outcome> => {
+      const executeMongoPromote = async (
+        session: mongoose.ClientSession | null,
+      ): Promise<Outcome> => {
         const userQuery = Models.User.findOne({ email });
         if (session) userQuery.session(session);
         const existingUser = await userQuery.lean();
         if (existingUser) {
           return {
             ok: false,
-            kind: 'conflict',
+            kind: "conflict",
             statusCode: 409,
-            message: 'An account with this email already exists',
+            message: "An account with this email already exists",
           };
         }
 
         const pendingQuery = Models.PendingRegistration.findOne({ email });
         if (session) pendingQuery.session(session);
-        const pending = await pendingQuery.lean<PendingRegistrationDoc | null>();
+        const pending =
+          await pendingQuery.lean<PendingRegistrationDoc | null>();
         if (!pending) {
           return {
             ok: false,
-            kind: 'NotFound',
+            kind: "NotFound",
             statusCode: 400,
-            message: 'Verification code has expired or no pending registration exists. Please register again.',
+            message:
+              "Verification code has expired or no pending registration exists. Please register again.",
           };
         }
 
@@ -601,18 +696,19 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           await delQ;
           return {
             ok: false,
-            kind: 'Expired',
+            kind: "Expired",
             statusCode: 400,
-            message: 'Verification code has expired. Please register again.',
+            message: "Verification code has expired. Please register again.",
           };
         }
 
         if (pending.attempts >= pending.maxAttempts) {
           return {
             ok: false,
-            kind: 'MaxAttemptsExceeded',
+            kind: "MaxAttemptsExceeded",
             statusCode: 429,
-            message: 'Maximum verification attempts exceeded. Please request a new verification code.',
+            message:
+              "Maximum verification attempts exceeded. Please request a new verification code.",
             remainingAttempts: 0,
           };
         }
@@ -621,26 +717,32 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           const updQ = Models.PendingRegistration.findOneAndUpdate(
             { id: pending.id, attempts: { $lt: pending.maxAttempts } },
             { $inc: { attempts: 1 }, $set: { updatedAt: now } },
-            { new: true }
+            { new: true },
           );
           if (session) updQ.session(session);
           const updated = await updQ.lean<PendingRegistrationDoc | null>();
-          const currentAttempts = updated ? updated.attempts : pending.maxAttempts;
-          const remainingAttempts = Math.max(0, pending.maxAttempts - currentAttempts);
+          const currentAttempts = updated
+            ? updated.attempts
+            : pending.maxAttempts;
+          const remainingAttempts = Math.max(
+            0,
+            pending.maxAttempts - currentAttempts,
+          );
           if (currentAttempts >= pending.maxAttempts) {
             return {
               ok: false,
-              kind: 'MaxAttemptsExceeded',
+              kind: "MaxAttemptsExceeded",
               statusCode: 429,
-              message: 'Maximum verification attempts exceeded. Please request a new verification code.',
+              message:
+                "Maximum verification attempts exceeded. Please request a new verification code.",
               remainingAttempts: 0,
             };
           }
           return {
             ok: false,
-            kind: 'InvalidOtp',
+            kind: "InvalidOtp",
             statusCode: 400,
-            message: `Invalid verification code. ${remainingAttempts} attempt${remainingAttempts === 1 ? '' : 's'} remaining.`,
+            message: `Invalid verification code. ${remainingAttempts} attempt${remainingAttempts === 1 ? "" : "s"} remaining.`,
             remainingAttempts,
           };
         }
@@ -656,9 +758,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         if (!consumed) {
           return {
             ok: false,
-            kind: 'InvalidOtp',
+            kind: "InvalidOtp",
             statusCode: 400,
-            message: 'Verification code is invalid, expired, or already used.',
+            message: "Verification code is invalid, expired, or already used.",
           };
         }
 
@@ -670,7 +772,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         if (session) {
           await Models.User.create([docs.user], { session });
           await Models.Workspace.create([docs.workspace], { session });
-          await Models.WorkspaceMembership.create([docs.membership], { session });
+          await Models.WorkspaceMembership.create([docs.membership], {
+            session,
+          });
         } else {
           await Models.User.create(docs.user);
           await Models.Workspace.create(docs.workspace);
@@ -679,7 +783,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         return { ok: true, ...docs };
       };
 
-      const session = this.mongoReplicaSet ? await mongoose.startSession() : null;
+      const session = this.mongoReplicaSet
+        ? await mongoose.startSession()
+        : null;
       try {
         if (session) {
           let outcome!: Outcome;
@@ -699,19 +805,22 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       if (this.snapshot.users.some((u) => u.email === email)) {
         return {
           ok: false,
-          kind: 'conflict',
+          kind: "conflict",
           statusCode: 409,
-          message: 'An account with this email already exists',
+          message: "An account with this email already exists",
         };
       }
 
-      const idx = this.snapshot.pendingRegistrations.findIndex((p) => p.email === email);
+      const idx = this.snapshot.pendingRegistrations.findIndex(
+        (p) => p.email === email,
+      );
       if (idx === -1) {
         return {
           ok: false,
-          kind: 'NotFound',
+          kind: "NotFound",
           statusCode: 400,
-          message: 'Verification code has expired or no pending registration exists. Please register again.',
+          message:
+            "Verification code has expired or no pending registration exists. Please register again.",
         };
       }
 
@@ -720,18 +829,19 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         this.snapshot.pendingRegistrations.splice(idx, 1);
         return {
           ok: false,
-          kind: 'Expired',
+          kind: "Expired",
           statusCode: 400,
-          message: 'Verification code has expired. Please register again.',
+          message: "Verification code has expired. Please register again.",
         };
       }
 
       if (pending.attempts >= pending.maxAttempts) {
         return {
           ok: false,
-          kind: 'MaxAttemptsExceeded',
+          kind: "MaxAttemptsExceeded",
           statusCode: 429,
-          message: 'Maximum verification attempts exceeded. Please request a new verification code.',
+          message:
+            "Maximum verification attempts exceeded. Please request a new verification code.",
           remainingAttempts: 0,
         };
       }
@@ -739,21 +849,25 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       if (!params.verifyOtp(pending.otpHash)) {
         pending.attempts += 1;
         pending.updatedAt = now;
-        const remainingAttempts = Math.max(0, pending.maxAttempts - pending.attempts);
+        const remainingAttempts = Math.max(
+          0,
+          pending.maxAttempts - pending.attempts,
+        );
         if (pending.attempts >= pending.maxAttempts) {
           return {
             ok: false,
-            kind: 'MaxAttemptsExceeded',
+            kind: "MaxAttemptsExceeded",
             statusCode: 429,
-            message: 'Maximum verification attempts exceeded. Please request a new verification code.',
+            message:
+              "Maximum verification attempts exceeded. Please request a new verification code.",
             remainingAttempts: 0,
           };
         }
         return {
           ok: false,
-          kind: 'InvalidOtp',
+          kind: "InvalidOtp",
           statusCode: 400,
-          message: `Invalid verification code. ${remainingAttempts} attempt${remainingAttempts === 1 ? '' : 's'} remaining.`,
+          message: `Invalid verification code. ${remainingAttempts} attempt${remainingAttempts === 1 ? "" : "s"} remaining.`,
           remainingAttempts,
         };
       }
@@ -774,25 +888,28 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     return unwrapOutcome(outcome);
   }
 
-  async createUser(input: Omit<UserDoc, 'id' | 'createdAt' | 'updatedAt'>): Promise<UserDoc> {
+  async createUser(
+    input: Omit<UserDoc, "id" | "createdAt" | "updatedAt">,
+  ): Promise<UserDoc> {
     const email = input.email.toLowerCase().trim();
     const now = new Date().toISOString();
     const doc: UserDoc = {
       ...input,
       email,
-      id: `usr_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      id: `usr_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
       createdAt: now,
       updatedAt: now,
     };
     if (this.useMongo) {
       const existing = await Models.User.findOne({ email }).lean();
-      if (existing) throw new ConflictError('An account with this email already exists');
+      if (existing)
+        throw new ConflictError("An account with this email already exists");
       const created = await Models.User.create(doc);
       return stripMongoFields<UserDoc>(created);
     }
     return this.runSerialized(async () => {
       if (this.snapshot.users.some((u) => u.email === email)) {
-        throw new ConflictError('An account with this email already exists');
+        throw new ConflictError("An account with this email already exists");
       }
       this.snapshot.users.push(doc);
       return structuredClone(doc);
@@ -813,27 +930,31 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }> {
     if (!params.emailVerified) {
       throw new OtpVerificationError(
-        'InvalidOtp',
+        "InvalidOtp",
         400,
-        'Your OAuth provider account must have a verified email address.'
+        "Your OAuth provider account must have a verified email address.",
       );
     }
 
     const email = params.email.toLowerCase().trim();
     const providerUserId = params.providerUserId.trim();
-    const displayName = params.name.trim() || email.split('@')[0] || 'zenvoket User';
+    const displayName =
+      params.name.trim() || email.split("@")[0] || "zenvoket User";
     const now = new Date().toISOString();
 
-    const buildDefaultWorkspaceAndMembership = (userId: string, ownerName: string) => {
+    const buildDefaultWorkspaceAndMembership = (
+      userId: string,
+      ownerName: string,
+    ) => {
       const baseSlug =
         ownerName
           .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-|-$/g, '') || 'workspace';
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "") || "workspace";
       const workspace: WorkspaceDoc = {
-        id: `ws_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        id: `ws_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
         name: `${ownerName}'s Workspace`,
-        slug: `${baseSlug}-${crypto.randomBytes(2).toString('hex')}`,
+        slug: `${baseSlug}-${crypto.randomBytes(2).toString("hex")}`,
         ownerId: userId,
         quotas: {
           maxEndpoints: 25,
@@ -847,19 +968,27 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         updatedAt: now,
       };
       const membership: WorkspaceMembershipDoc = {
-        id: `mem_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        id: `mem_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
         workspaceId: workspace.id,
         userId,
-        role: 'Owner',
+        role: "Owner",
         createdAt: now,
         updatedAt: now,
       };
       return { workspace, membership };
     };
 
-    const mergeOAuthIdentity = (existing: OAuthIdentity[] | undefined): OAuthIdentity[] => {
+    const mergeOAuthIdentity = (
+      existing: OAuthIdentity[] | undefined,
+    ): OAuthIdentity[] => {
       const list = Array.isArray(existing) ? [...existing] : [];
-      if (!list.some((i) => i.provider === params.provider && i.providerUserId === providerUserId)) {
+      if (
+        !list.some(
+          (i) =>
+            i.provider === params.provider &&
+            i.providerUserId === providerUserId,
+        )
+      ) {
         list.push({ provider: params.provider, providerUserId, linkedAt: now });
       }
       return list;
@@ -867,18 +996,29 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     if (this.useMongo) {
       const byProvider = await Models.User.findOne({
-        oauthProviders: { $elemMatch: { provider: params.provider, providerUserId } },
+        oauthProviders: {
+          $elemMatch: { provider: params.provider, providerUserId },
+        },
       }).lean();
-      const byEmail = byProvider ? null : await Models.User.findOne({ email }).lean();
+      const byEmail = byProvider
+        ? null
+        : await Models.User.findOne({ email }).lean();
       const existingRaw = byProvider || byEmail;
 
       if (existingRaw) {
         const existing = stripMongoFields<UserDoc>(existingRaw);
-        if (existing.deletionStatus === 'deleting' || this.isUserRevokedOrDeleting(existing.id)) {
-          throw new ConflictError('This account is pending deletion and cannot sign in.');
+        if (
+          existing.deletionStatus === "deleting" ||
+          this.isUserRevokedOrDeleting(existing.id)
+        ) {
+          throw new ConflictError(
+            "This account is pending deletion and cannot sign in.",
+          );
         }
         if (!byProvider && !existing.emailVerified) {
-          throw new ConflictError('An unverified account with this email already exists.');
+          throw new ConflictError(
+            "An unverified account with this email already exists.",
+          );
         }
 
         const updatedProviders = mergeOAuthIdentity(existing.oauthProviders);
@@ -892,37 +1032,47 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
               updatedAt: now,
             },
           },
-          { new: true }
+          { new: true },
         ).lean();
         await Models.PendingRegistration.deleteMany({ email });
 
         const user = stripMongoFields<UserDoc>(updatedRaw || existingRaw);
         let workspaces = await this.listWorkspacesForUser(user.id);
         if (workspaces.length === 0) {
-          const { workspace, membership } = buildDefaultWorkspaceAndMembership(user.id, user.name);
+          const { workspace, membership } = buildDefaultWorkspaceAndMembership(
+            user.id,
+            user.name,
+          );
           await Models.Workspace.create(workspace);
           await Models.WorkspaceMembership.create(membership);
-          workspaces = [{ ...workspace, role: 'Owner' }];
+          workspaces = [{ ...workspace, role: "Owner" }];
         }
         return { user, workspace: workspaces[0], workspaces, isNewUser: false };
       }
 
       const user: UserDoc = {
-        id: `usr_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        id: `usr_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
         email,
         name: displayName,
-        passwordHash: `!oauth!${crypto.randomBytes(32).toString('hex')}`,
+        passwordHash: `!oauth!${crypto.randomBytes(32).toString("hex")}`,
         emailVerified: true,
         emailVerifiedAt: now,
-        oauthProviders: [{ provider: params.provider, providerUserId, linkedAt: now }],
-        deletionStatus: 'active',
+        oauthProviders: [
+          { provider: params.provider, providerUserId, linkedAt: now },
+        ],
+        deletionStatus: "active",
         deletionStartedAt: null,
         createdAt: now,
         updatedAt: now,
       };
-      const { workspace, membership } = buildDefaultWorkspaceAndMembership(user.id, displayName);
+      const { workspace, membership } = buildDefaultWorkspaceAndMembership(
+        user.id,
+        displayName,
+      );
 
-      const session = this.mongoReplicaSet ? await mongoose.startSession() : null;
+      const session = this.mongoReplicaSet
+        ? await mongoose.startSession()
+        : null;
       try {
         if (session) {
           await session.withTransaction(async () => {
@@ -944,7 +1094,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       return {
         user,
         workspace,
-        workspaces: [{ ...workspace, role: 'Owner' }],
+        workspaces: [{ ...workspace, role: "Owner" }],
         isNewUser: true,
       };
     }
@@ -952,20 +1102,34 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     return this.runSerialized(async () => {
       const existing =
         this.snapshot.users.find((u) =>
-          u.oauthProviders?.some((p) => p.provider === params.provider && p.providerUserId === providerUserId)
+          u.oauthProviders?.some(
+            (p) =>
+              p.provider === params.provider &&
+              p.providerUserId === providerUserId,
+          ),
         ) || this.snapshot.users.find((u) => u.email === email);
 
-      this.snapshot.pendingRegistrations = this.snapshot.pendingRegistrations.filter((p) => p.email !== email);
+      this.snapshot.pendingRegistrations =
+        this.snapshot.pendingRegistrations.filter((p) => p.email !== email);
 
       if (existing) {
-        if (existing.deletionStatus === 'deleting' || this.isUserRevokedOrDeleting(existing.id)) {
-          throw new ConflictError('This account is pending deletion and cannot sign in.');
+        if (
+          existing.deletionStatus === "deleting" ||
+          this.isUserRevokedOrDeleting(existing.id)
+        ) {
+          throw new ConflictError(
+            "This account is pending deletion and cannot sign in.",
+          );
         }
         const matchedByProvider = existing.oauthProviders?.some(
-          (p) => p.provider === params.provider && p.providerUserId === providerUserId
+          (p) =>
+            p.provider === params.provider &&
+            p.providerUserId === providerUserId,
         );
         if (!matchedByProvider && !existing.emailVerified) {
-          throw new ConflictError('An unverified account with this email already exists.');
+          throw new ConflictError(
+            "An unverified account with this email already exists.",
+          );
         }
 
         existing.oauthProviders = mergeOAuthIdentity(existing.oauthProviders);
@@ -973,19 +1137,28 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         existing.emailVerifiedAt = existing.emailVerifiedAt || now;
         existing.updatedAt = now;
 
-        const memberships = this.snapshot.memberships.filter((m) => m.userId === existing.id);
+        const memberships = this.snapshot.memberships.filter(
+          (m) => m.userId === existing.id,
+        );
         const workspaces = memberships
           .map((m) => {
-            const ws = this.snapshot.workspaces.find((w) => w.id === m.workspaceId);
+            const ws = this.snapshot.workspaces.find(
+              (w) => w.id === m.workspaceId,
+            );
             return ws ? { ...structuredClone(ws), role: m.role } : null;
           })
-          .filter((x): x is WorkspaceDoc & { role: WorkspaceRole } => Boolean(x));
+          .filter((x): x is WorkspaceDoc & { role: WorkspaceRole } =>
+            Boolean(x),
+          );
 
         if (workspaces.length === 0) {
-          const { workspace, membership } = buildDefaultWorkspaceAndMembership(existing.id, existing.name);
+          const { workspace, membership } = buildDefaultWorkspaceAndMembership(
+            existing.id,
+            existing.name,
+          );
           this.snapshot.workspaces.push(workspace);
           this.snapshot.memberships.push(membership);
-          workspaces.push({ ...structuredClone(workspace), role: 'Owner' });
+          workspaces.push({ ...structuredClone(workspace), role: "Owner" });
         }
 
         return {
@@ -997,19 +1170,24 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       }
 
       const user: UserDoc = {
-        id: `usr_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        id: `usr_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
         email,
         name: displayName,
-        passwordHash: `!oauth!${crypto.randomBytes(32).toString('hex')}`,
+        passwordHash: `!oauth!${crypto.randomBytes(32).toString("hex")}`,
         emailVerified: true,
         emailVerifiedAt: now,
-        oauthProviders: [{ provider: params.provider, providerUserId, linkedAt: now }],
-        deletionStatus: 'active',
+        oauthProviders: [
+          { provider: params.provider, providerUserId, linkedAt: now },
+        ],
+        deletionStatus: "active",
         deletionStartedAt: null,
         createdAt: now,
         updatedAt: now,
       };
-      const { workspace, membership } = buildDefaultWorkspaceAndMembership(user.id, displayName);
+      const { workspace, membership } = buildDefaultWorkspaceAndMembership(
+        user.id,
+        displayName,
+      );
 
       this.snapshot.users.push(user);
       this.snapshot.workspaces.push(workspace);
@@ -1018,7 +1196,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       return {
         user: structuredClone(user),
         workspace: structuredClone(workspace),
-        workspaces: [{ ...structuredClone(workspace), role: 'Owner' as const }],
+        workspaces: [{ ...structuredClone(workspace), role: "Owner" as const }],
         isNewUser: true,
       };
     });
@@ -1045,30 +1223,43 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   async updateUser(
     userId: string,
-    patch: Partial<Pick<UserDoc, 'name' | 'passwordHash' | 'emailVerified' | 'emailVerifiedAt'>>
+    patch: Partial<
+      Pick<
+        UserDoc,
+        "name" | "passwordHash" | "emailVerified" | "emailVerifiedAt"
+      >
+    >,
   ): Promise<UserDoc> {
     const now = new Date().toISOString();
     if (this.useMongo) {
       const updated = await Models.User.findOneAndUpdate(
         { id: userId },
         { $set: { ...patch, updatedAt: now } },
-        { new: true }
+        { new: true },
       ).lean();
-      if (!updated) throw new NotFoundError('User not found');
+      if (!updated) throw new NotFoundError("User not found");
       return stripMongoFields<UserDoc>(updated);
     }
     return this.runSerialized(async () => {
       const user = this.snapshot.users.find((u) => u.id === userId);
-      if (!user) throw new NotFoundError('User not found');
+      if (!user) throw new NotFoundError("User not found");
       Object.assign(user, patch, { updatedAt: now });
       return structuredClone(user);
     });
   }
 
-  async createRefreshToken(doc: Omit<RefreshTokenDoc, 'createdAt'>): Promise<RefreshTokenDoc> {
-    const full: RefreshTokenDoc = { ...doc, createdAt: new Date().toISOString() };
+  async createRefreshToken(
+    doc: Omit<RefreshTokenDoc, "createdAt">,
+  ): Promise<RefreshTokenDoc> {
+    const full: RefreshTokenDoc = {
+      ...doc,
+      createdAt: new Date().toISOString(),
+    };
     if (this.useMongo) {
-      await Models.RefreshToken.create({ ...full, expiresAtDate: new Date(full.expiresAt) });
+      await Models.RefreshToken.create({
+        ...full,
+        expiresAtDate: new Date(full.expiresAt),
+      });
       return full;
     }
     return this.runSerialized(async () => {
@@ -1077,31 +1268,40 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async findRefreshTokenByHash(tokenHash: string): Promise<RefreshTokenDoc | null> {
+  async findRefreshTokenByHash(
+    tokenHash: string,
+  ): Promise<RefreshTokenDoc | null> {
     if (this.useMongo) {
       const found = await Models.RefreshToken.findOne({ tokenHash }).lean();
       return found ? stripMongoFields<RefreshTokenDoc>(found) : null;
     }
-    const found = this.snapshot.refreshTokens.find((t) => t.tokenHash === tokenHash);
+    const found = this.snapshot.refreshTokens.find(
+      (t) => t.tokenHash === tokenHash,
+    );
     return found ? structuredClone(found) : null;
   }
 
   async rotateRefreshToken(params: {
     oldTokenId: string;
-    newToken: Omit<RefreshTokenDoc, 'createdAt'>;
+    newToken: Omit<RefreshTokenDoc, "createdAt">;
   }): Promise<RefreshTokenDoc> {
     const now = new Date().toISOString();
     const fullNew: RefreshTokenDoc = { ...params.newToken, createdAt: now };
     if (this.useMongo) {
       await Models.RefreshToken.updateOne(
         { id: params.oldTokenId },
-        { $set: { revokedAt: now, replacedByTokenId: fullNew.id } }
+        { $set: { revokedAt: now, replacedByTokenId: fullNew.id } },
       );
-      await Models.RefreshToken.create({ ...fullNew, expiresAtDate: new Date(fullNew.expiresAt) });
+      await Models.RefreshToken.create({
+        ...fullNew,
+        expiresAtDate: new Date(fullNew.expiresAt),
+      });
       return fullNew;
     }
     return this.runSerialized(async () => {
-      const old = this.snapshot.refreshTokens.find((t) => t.id === params.oldTokenId);
+      const old = this.snapshot.refreshTokens.find(
+        (t) => t.id === params.oldTokenId,
+      );
       if (old) {
         old.revokedAt = now;
         old.replacedByTokenId = fullNew.id;
@@ -1114,7 +1314,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   async revokeRefreshTokenFamily(familyId: string): Promise<void> {
     const now = new Date().toISOString();
     if (this.useMongo) {
-      await Models.RefreshToken.updateMany({ familyId, revokedAt: null }, { $set: { revokedAt: now } });
+      await Models.RefreshToken.updateMany(
+        { familyId, revokedAt: null },
+        { $set: { revokedAt: now } },
+      );
       return;
     }
     await this.runSerialized(async () => {
@@ -1127,7 +1330,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   async revokeAllUserRefreshTokens(userId: string): Promise<void> {
     const now = new Date().toISOString();
     if (this.useMongo) {
-      await Models.RefreshToken.updateMany({ userId, revokedAt: null }, { $set: { revokedAt: now } });
+      await Models.RefreshToken.updateMany(
+        { userId, revokedAt: null },
+        { $set: { revokedAt: now } },
+      );
       return;
     }
     await this.runSerialized(async () => {
@@ -1160,13 +1366,13 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     if (this.useMongo) {
       const res = await Models.RefreshToken.updateOne(
         { id: sessionId, userId, revokedAt: null },
-        { $set: { revokedAt: now } }
+        { $set: { revokedAt: now } },
       );
       return res.modifiedCount > 0;
     }
     return this.runSerialized(async () => {
       const found = this.snapshot.refreshTokens.find(
-        (t) => t.id === sessionId && t.userId === userId && !t.revokedAt
+        (t) => t.id === sessionId && t.userId === userId && !t.revokedAt,
       );
       if (!found) return false;
       found.revokedAt = now;
@@ -1175,13 +1381,13 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   async createOneTimeToken(
-    kind: 'email_verify' | 'password_reset',
+    kind: "email_verify" | "password_reset",
     userId: string,
     tokenHash: string,
-    expiresAt: string
+    expiresAt: string,
   ): Promise<VerificationTokenDoc> {
     const doc: VerificationTokenDoc = {
-      id: `tok_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
+      id: `tok_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
       userId,
       tokenHash,
       expiresAt,
@@ -1189,13 +1395,22 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       createdAt: new Date().toISOString(),
     };
     if (this.useMongo) {
-      const Model = kind === 'email_verify' ? Models.EmailVerificationToken : Models.PasswordResetToken;
-      await Model.create({ ...doc, expiresAtDate: new Date(expiresAt) });
+      if (kind === "email_verify") {
+        await Models.EmailVerificationToken.create({
+          ...doc,
+          expiresAtDate: new Date(expiresAt),
+        });
+      } else {
+        await Models.PasswordResetToken.create({
+          ...doc,
+          expiresAtDate: new Date(expiresAt),
+        });
+      }
       return doc;
     }
     return this.runSerialized(async () => {
       const arr =
-        kind === 'email_verify'
+        kind === "email_verify"
           ? this.snapshot.emailVerificationTokens
           : this.snapshot.passwordResetTokens;
       arr.push(doc);
@@ -1204,25 +1419,30 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   async consumeOneTimeToken(
-    kind: 'email_verify' | 'password_reset',
-    tokenHash: string
+    kind: "email_verify" | "password_reset",
+    tokenHash: string,
   ): Promise<VerificationTokenDoc | null> {
     const now = new Date().toISOString();
     if (this.useMongo) {
-      const Model = kind === 'email_verify' ? Models.EmailVerificationToken : Models.PasswordResetToken;
+      const Model =
+        kind === "email_verify"
+          ? Models.EmailVerificationToken
+          : Models.PasswordResetToken;
       const updated = await Model.findOneAndUpdate(
         { tokenHash, usedAt: null, expiresAt: { $gt: now } },
         { $set: { usedAt: now } },
-        { new: true }
+        { new: true },
       ).lean();
       return updated ? stripMongoFields<VerificationTokenDoc>(updated) : null;
     }
     return this.runSerialized(async () => {
       const arr =
-        kind === 'email_verify'
+        kind === "email_verify"
           ? this.snapshot.emailVerificationTokens
           : this.snapshot.passwordResetTokens;
-      const found = arr.find((t) => t.tokenHash === tokenHash && !t.usedAt && t.expiresAt > now);
+      const found = arr.find(
+        (t) => t.tokenHash === tokenHash && !t.usedAt && t.expiresAt > now,
+      );
       if (!found) return null;
       found.usedAt = now;
       return structuredClone(found);
@@ -1230,18 +1450,24 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   async invalidateUnusedOneTimeTokens(
-    kind: 'email_verify' | 'password_reset',
-    userId: string
+    kind: "email_verify" | "password_reset",
+    userId: string,
   ): Promise<void> {
     const now = new Date().toISOString();
     if (this.useMongo) {
-      const Model = kind === 'email_verify' ? Models.EmailVerificationToken : Models.PasswordResetToken;
-      await Model.updateMany({ userId, usedAt: null }, { $set: { usedAt: now } });
+      const Model =
+        kind === "email_verify"
+          ? Models.EmailVerificationToken
+          : Models.PasswordResetToken;
+      await Model.updateMany(
+        { userId, usedAt: null },
+        { $set: { usedAt: now } },
+      );
       return;
     }
     await this.runSerialized(async () => {
       const arr =
-        kind === 'email_verify'
+        kind === "email_verify"
           ? this.snapshot.emailVerificationTokens
           : this.snapshot.passwordResetTokens;
       for (const tok of arr) {
@@ -1253,23 +1479,24 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   async deleteOneTimeTokenById(
-    kind: 'email_verify' | 'password_reset',
-    id: string
+    kind: "email_verify" | "password_reset",
+    id: string,
   ): Promise<void> {
     if (this.useMongo) {
-      const Model = kind === 'email_verify' ? Models.EmailVerificationToken : Models.PasswordResetToken;
+      const Model =
+        kind === "email_verify"
+          ? Models.EmailVerificationToken
+          : Models.PasswordResetToken;
       await Model.deleteOne({ id });
       return;
     }
     await this.runSerialized(async () => {
-      if (kind === 'email_verify') {
-        this.snapshot.emailVerificationTokens = this.snapshot.emailVerificationTokens.filter(
-          (t) => t.id !== id
-        );
+      if (kind === "email_verify") {
+        this.snapshot.emailVerificationTokens =
+          this.snapshot.emailVerificationTokens.filter((t) => t.id !== id);
       } else {
-        this.snapshot.passwordResetTokens = this.snapshot.passwordResetTokens.filter(
-          (t) => t.id !== id
-        );
+        this.snapshot.passwordResetTokens =
+          this.snapshot.passwordResetTokens.filter((t) => t.id !== id);
       }
     });
   }
@@ -1283,7 +1510,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }): Promise<{ workspace: WorkspaceDoc; membership: WorkspaceMembershipDoc }> {
     const now = new Date().toISOString();
     const workspace: WorkspaceDoc = {
-      id: `ws_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      id: `ws_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
       name: params.name.trim(),
       slug: params.slug.toLowerCase().trim(),
       ownerId: params.ownerId,
@@ -1299,43 +1526,58 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       updatedAt: now,
     };
     const membership: WorkspaceMembershipDoc = {
-      id: `mem_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      id: `mem_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
       workspaceId: workspace.id,
       userId: params.ownerId,
-      role: 'Owner',
+      role: "Owner",
       createdAt: now,
       updatedAt: now,
     };
 
     if (this.useMongo) {
-      const existing = await Models.Workspace.findOne({ slug: workspace.slug }).lean();
-      if (existing) throw new ConflictError('Workspace slug already exists');
+      const existing = await Models.Workspace.findOne({
+        slug: workspace.slug,
+      }).lean();
+      if (existing) throw new ConflictError("Workspace slug already exists");
       await Models.Workspace.create(workspace);
       await Models.WorkspaceMembership.create(membership);
       return { workspace, membership };
     }
     return this.runSerialized(async () => {
       if (this.snapshot.workspaces.some((w) => w.slug === workspace.slug)) {
-        throw new ConflictError('Workspace slug already exists');
+        throw new ConflictError("Workspace slug already exists");
       }
       this.snapshot.workspaces.push(workspace);
       this.snapshot.memberships.push(membership);
-      return { workspace: structuredClone(workspace), membership: structuredClone(membership) };
+      return {
+        workspace: structuredClone(workspace),
+        membership: structuredClone(membership),
+      };
     });
   }
 
-  async listWorkspacesForUser(userId: string): Promise<Array<WorkspaceDoc & { role: WorkspaceRole }>> {
+  async listWorkspacesForUser(
+    userId: string,
+  ): Promise<Array<WorkspaceDoc & { role: WorkspaceRole }>> {
     if (this.useMongo) {
-      const memberships = await Models.WorkspaceMembership.find({ userId }).lean();
+      const memberships = await Models.WorkspaceMembership.find({
+        userId,
+      }).lean();
       const wsIds = memberships.map((m) => m.workspaceId);
-      const workspaces = await Models.Workspace.find({ id: { $in: wsIds } }).lean();
-      const roleMap = new Map(memberships.map((m) => [m.workspaceId, m.role as WorkspaceRole]));
+      const workspaces = await Models.Workspace.find({
+        id: { $in: wsIds },
+      }).lean();
+      const roleMap = new Map(
+        memberships.map((m) => [m.workspaceId, m.role as WorkspaceRole]),
+      );
       return workspaces.map((w) => ({
         ...stripMongoFields<WorkspaceDoc>(w),
         role: roleMap.get(w.id) as WorkspaceRole,
       }));
     }
-    const memberships = this.snapshot.memberships.filter((m) => m.userId === userId);
+    const memberships = this.snapshot.memberships.filter(
+      (m) => m.userId === userId,
+    );
     return memberships
       .map((m) => {
         const ws = this.snapshot.workspaces.find((w) => w.id === m.workspaceId);
@@ -1345,12 +1587,20 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       .filter((x): x is WorkspaceDoc & { role: WorkspaceRole } => Boolean(x));
   }
 
-  async getWorkspaceMembership(workspaceId: string, userId: string): Promise<WorkspaceMembershipDoc | null> {
+  async getWorkspaceMembership(
+    workspaceId: string,
+    userId: string,
+  ): Promise<WorkspaceMembershipDoc | null> {
     if (this.useMongo) {
-      const found = await Models.WorkspaceMembership.findOne({ workspaceId, userId }).lean();
+      const found = await Models.WorkspaceMembership.findOne({
+        workspaceId,
+        userId,
+      }).lean();
       return found ? stripMongoFields<WorkspaceMembershipDoc>(found) : null;
     }
-    const found = this.snapshot.memberships.find((m) => m.workspaceId === workspaceId && m.userId === userId);
+    const found = this.snapshot.memberships.find(
+      (m) => m.workspaceId === workspaceId && m.userId === userId,
+    );
     return found ? structuredClone(found) : null;
   }
 
@@ -1365,21 +1615,21 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   async updateWorkspace(
     workspaceId: string,
-    patch: Partial<Pick<WorkspaceDoc, 'name' | 'quotas'>>
+    patch: Partial<Pick<WorkspaceDoc, "name" | "quotas">>,
   ): Promise<WorkspaceDoc> {
     const now = new Date().toISOString();
     if (this.useMongo) {
       const updated = await Models.Workspace.findOneAndUpdate(
         { id: workspaceId },
         { $set: { ...patch, updatedAt: now } },
-        { new: true }
+        { new: true },
       ).lean();
-      if (!updated) throw new NotFoundError('Workspace not found');
+      if (!updated) throw new NotFoundError("Workspace not found");
       return stripMongoFields<WorkspaceDoc>(updated);
     }
     return this.runSerialized(async () => {
       const ws = this.snapshot.workspaces.find((w) => w.id === workspaceId);
-      if (!ws) throw new NotFoundError('Workspace not found');
+      if (!ws) throw new NotFoundError("Workspace not found");
       if (patch.name) ws.name = patch.name.trim();
       if (patch.quotas) ws.quotas = { ...ws.quotas, ...patch.quotas };
       ws.updatedAt = now;
@@ -1406,34 +1656,58 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       return;
     }
     await this.runSerialized(async () => {
-      this.snapshot.workspaces = this.snapshot.workspaces.filter((w) => w.id !== workspaceId);
-      this.snapshot.memberships = this.snapshot.memberships.filter((m) => m.workspaceId !== workspaceId);
-      this.snapshot.invitations = this.snapshot.invitations.filter((i) => i.workspaceId !== workspaceId);
-      this.snapshot.apiKeys = this.snapshot.apiKeys.filter((k) => k.workspaceId !== workspaceId);
-      this.snapshot.endpoints = this.snapshot.endpoints.filter((e) => e.workspaceId !== workspaceId);
-      this.snapshot.events = this.snapshot.events.filter((e) => e.workspaceId !== workspaceId);
-      this.snapshot.deliveries = this.snapshot.deliveries.filter((d) => d.workspaceId !== workspaceId);
+      this.snapshot.workspaces = this.snapshot.workspaces.filter(
+        (w) => w.id !== workspaceId,
+      );
+      this.snapshot.memberships = this.snapshot.memberships.filter(
+        (m) => m.workspaceId !== workspaceId,
+      );
+      this.snapshot.invitations = this.snapshot.invitations.filter(
+        (i) => i.workspaceId !== workspaceId,
+      );
+      this.snapshot.apiKeys = this.snapshot.apiKeys.filter(
+        (k) => k.workspaceId !== workspaceId,
+      );
+      this.snapshot.endpoints = this.snapshot.endpoints.filter(
+        (e) => e.workspaceId !== workspaceId,
+      );
+      this.snapshot.events = this.snapshot.events.filter(
+        (e) => e.workspaceId !== workspaceId,
+      );
+      this.snapshot.deliveries = this.snapshot.deliveries.filter(
+        (d) => d.workspaceId !== workspaceId,
+      );
       this.snapshot.deliveryAttempts = this.snapshot.deliveryAttempts.filter(
-        (a) => a.workspaceId !== workspaceId
+        (a) => a.workspaceId !== workspaceId,
       );
-      this.snapshot.outboxRecords = this.snapshot.outboxRecords.filter((o) => o.workspaceId !== workspaceId);
-      this.snapshot.auditLogs = this.snapshot.auditLogs.filter((l) => l.workspaceId !== workspaceId);
-      this.snapshot.testReceiverConfigs = this.snapshot.testReceiverConfigs.filter(
-        (c) => c.workspaceId !== workspaceId
+      this.snapshot.outboxRecords = this.snapshot.outboxRecords.filter(
+        (o) => o.workspaceId !== workspaceId,
       );
-      this.snapshot.testReceiverCaptures = this.snapshot.testReceiverCaptures.filter(
-        (c) => c.workspaceId !== workspaceId
+      this.snapshot.auditLogs = this.snapshot.auditLogs.filter(
+        (l) => l.workspaceId !== workspaceId,
       );
+      this.snapshot.testReceiverConfigs =
+        this.snapshot.testReceiverConfigs.filter(
+          (c) => c.workspaceId !== workspaceId,
+        );
+      this.snapshot.testReceiverCaptures =
+        this.snapshot.testReceiverCaptures.filter(
+          (c) => c.workspaceId !== workspaceId,
+        );
     });
   }
 
-  async listWorkspaceMembers(
-    workspaceId: string
-  ): Promise<
-    Array<WorkspaceMembershipDoc & { user: Pick<UserDoc, 'id' | 'email' | 'name' | 'emailVerified'> }>
+  async listWorkspaceMembers(workspaceId: string): Promise<
+    Array<
+      WorkspaceMembershipDoc & {
+        user: Pick<UserDoc, "id" | "email" | "name" | "emailVerified">;
+      }
+    >
   > {
     if (this.useMongo) {
-      const memberships = await Models.WorkspaceMembership.find({ workspaceId }).lean();
+      const memberships = await Models.WorkspaceMembership.find({
+        workspaceId,
+      }).lean();
       const userIds = memberships.map((m) => m.userId);
       const users = await Models.User.find({ id: { $in: userIds } }).lean();
       const userMap = new Map(users.map((u) => [u.id, u]));
@@ -1443,15 +1717,20 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           if (!u) return null;
           return {
             ...stripMongoFields<WorkspaceMembershipDoc>(m),
-            user: { id: u.id, email: u.email, name: u.name, emailVerified: u.emailVerified },
+            user: {
+              id: u.id,
+              email: u.email,
+              name: u.name,
+              emailVerified: u.emailVerified,
+            },
           };
         })
         .filter(
           (
-            x
+            x,
           ): x is WorkspaceMembershipDoc & {
-            user: Pick<UserDoc, 'id' | 'email' | 'name' | 'emailVerified'>;
-          } => Boolean(x)
+            user: Pick<UserDoc, "id" | "email" | "name" | "emailVerified">;
+          } => Boolean(x),
         );
     }
     return this.snapshot.memberships
@@ -1461,26 +1740,31 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         if (!u) return null;
         return {
           ...structuredClone(m),
-          user: { id: u.id, email: u.email, name: u.name, emailVerified: u.emailVerified },
+          user: {
+            id: u.id,
+            email: u.email,
+            name: u.name,
+            emailVerified: u.emailVerified,
+          },
         };
       })
       .filter(
         (
-          x
+          x,
         ): x is WorkspaceMembershipDoc & {
-          user: Pick<UserDoc, 'id' | 'email' | 'name' | 'emailVerified'>;
-        } => Boolean(x)
+          user: Pick<UserDoc, "id" | "email" | "name" | "emailVerified">;
+        } => Boolean(x),
       );
   }
 
   async createInvitation(
-    input: Omit<WorkspaceInvitationDoc, 'id' | 'createdAt' | 'status'>
+    input: Omit<WorkspaceInvitationDoc, "id" | "createdAt" | "status">,
   ): Promise<WorkspaceInvitationDoc> {
     const doc: WorkspaceInvitationDoc = {
       ...input,
       email: input.email.toLowerCase().trim(),
-      id: `inv_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`,
-      status: 'pending',
+      id: `inv_${crypto.randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      status: "pending",
       createdAt: new Date().toISOString(),
     };
     if (this.useMongo) {
@@ -1493,9 +1777,13 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async listWorkspaceInvitations(workspaceId: string): Promise<WorkspaceInvitationDoc[]> {
+  async listWorkspaceInvitations(
+    workspaceId: string,
+  ): Promise<WorkspaceInvitationDoc[]> {
     if (this.useMongo) {
-      const rows = await Models.WorkspaceInvitation.find({ workspaceId }).sort({ createdAt: -1 }).lean();
+      const rows = await Models.WorkspaceInvitation.find({ workspaceId })
+        .sort({ createdAt: -1 })
+        .lean();
       return rows.map((r) => stripMongoFields<WorkspaceInvitationDoc>(r));
     }
     return this.snapshot.invitations
@@ -1507,26 +1795,32 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   async acceptInvitation(
     tokenHash: string,
     userId: string,
-    userEmail: string
-  ): Promise<{ invitation: WorkspaceInvitationDoc; membership: WorkspaceMembershipDoc }> {
+    userEmail: string,
+  ): Promise<{
+    invitation: WorkspaceInvitationDoc;
+    membership: WorkspaceMembershipDoc;
+  }> {
     const now = new Date().toISOString();
     if (this.useMongo) {
       const inv = await Models.WorkspaceInvitation.findOne({
         tokenHash,
-        status: 'pending',
+        status: "pending",
         expiresAt: { $gt: now },
       }).lean<WorkspaceInvitationDoc | null>();
-      if (!inv) throw new NotFoundError('Invitation is invalid or expired');
+      if (!inv) throw new NotFoundError("Invitation is invalid or expired");
       if (inv.email.toLowerCase() !== userEmail.toLowerCase()) {
-        throw new ConflictError('Invitation email does not match your account email');
+        throw new ConflictError(
+          "Invitation email does not match your account email",
+        );
       }
       const existing = await Models.WorkspaceMembership.findOne({
         workspaceId: inv.workspaceId,
         userId,
       }).lean<WorkspaceMembershipDoc | null>();
-      if (existing) throw new ConflictError('User is already a member of this workspace');
+      if (existing)
+        throw new ConflictError("User is already a member of this workspace");
       const mem: WorkspaceMembershipDoc = {
-        id: `mem_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        id: `mem_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
         workspaceId: inv.workspaceId,
         userId,
         role: inv.role as WorkspaceRole,
@@ -1534,57 +1828,75 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         updatedAt: now,
       };
       await Models.WorkspaceMembership.create(mem);
-      await Models.WorkspaceInvitation.updateOne({ id: inv.id }, { $set: { status: 'accepted' } });
+      await Models.WorkspaceInvitation.updateOne(
+        { id: inv.id },
+        { $set: { status: "accepted" } },
+      );
       return {
-        invitation: { ...stripMongoFields<WorkspaceInvitationDoc>(inv), status: 'accepted' },
+        invitation: {
+          ...stripMongoFields<WorkspaceInvitationDoc>(inv),
+          status: "accepted",
+        },
         membership: mem,
       };
     }
     return this.runSerialized(async () => {
       const inv = this.snapshot.invitations.find(
-        (i) => i.tokenHash === tokenHash && i.status === 'pending' && i.expiresAt > now
+        (i) =>
+          i.tokenHash === tokenHash &&
+          i.status === "pending" &&
+          i.expiresAt > now,
       );
-      if (!inv) throw new NotFoundError('Invitation is invalid or expired');
+      if (!inv) throw new NotFoundError("Invitation is invalid or expired");
       if (inv.email.toLowerCase() !== userEmail.toLowerCase()) {
-        throw new ConflictError('Invitation email does not match your account email');
+        throw new ConflictError(
+          "Invitation email does not match your account email",
+        );
       }
-      if (this.snapshot.memberships.some((m) => m.workspaceId === inv.workspaceId && m.userId === userId)) {
-        throw new ConflictError('User is already a member of this workspace');
+      if (
+        this.snapshot.memberships.some(
+          (m) => m.workspaceId === inv.workspaceId && m.userId === userId,
+        )
+      ) {
+        throw new ConflictError("User is already a member of this workspace");
       }
       const mem: WorkspaceMembershipDoc = {
-        id: `mem_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+        id: `mem_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
         workspaceId: inv.workspaceId,
         userId,
         role: inv.role,
         createdAt: now,
         updatedAt: now,
       };
-      inv.status = 'accepted';
+      inv.status = "accepted";
       this.snapshot.memberships.push(mem);
-      return { invitation: structuredClone(inv), membership: structuredClone(mem) };
+      return {
+        invitation: structuredClone(inv),
+        membership: structuredClone(mem),
+      };
     });
   }
 
   async updateMemberRole(
     workspaceId: string,
     targetUserId: string,
-    role: WorkspaceRole
+    role: WorkspaceRole,
   ): Promise<WorkspaceMembershipDoc> {
     const now = new Date().toISOString();
     if (this.useMongo) {
       const updated = await Models.WorkspaceMembership.findOneAndUpdate(
         { workspaceId, userId: targetUserId },
         { $set: { role, updatedAt: now } },
-        { new: true }
+        { new: true },
       ).lean();
-      if (!updated) throw new NotFoundError('Member not found');
+      if (!updated) throw new NotFoundError("Member not found");
       return stripMongoFields<WorkspaceMembershipDoc>(updated);
     }
     return this.runSerialized(async () => {
       const mem = this.snapshot.memberships.find(
-        (m) => m.workspaceId === workspaceId && m.userId === targetUserId
+        (m) => m.workspaceId === workspaceId && m.userId === targetUserId,
       );
-      if (!mem) throw new NotFoundError('Member not found');
+      if (!mem) throw new NotFoundError("Member not found");
       mem.role = role;
       mem.updatedAt = now;
       return structuredClone(mem);
@@ -1593,33 +1905,50 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   async removeMember(workspaceId: string, targetUserId: string): Promise<void> {
     if (this.useMongo) {
-      const res = await Models.WorkspaceMembership.deleteOne({ workspaceId, userId: targetUserId });
-      if (res.deletedCount === 0) throw new NotFoundError('Member not found');
+      const res = await Models.WorkspaceMembership.deleteOne({
+        workspaceId,
+        userId: targetUserId,
+      });
+      if (res.deletedCount === 0) throw new NotFoundError("Member not found");
       return;
     }
     await this.runSerialized(async () => {
       const before = this.snapshot.memberships.length;
       this.snapshot.memberships = this.snapshot.memberships.filter(
-        (m) => !(m.workspaceId === workspaceId && m.userId === targetUserId)
+        (m) => !(m.workspaceId === workspaceId && m.userId === targetUserId),
       );
-      if (this.snapshot.memberships.length === before) throw new NotFoundError('Member not found');
+      if (this.snapshot.memberships.length === before)
+        throw new NotFoundError("Member not found");
     });
   }
 
-  async transferOwnership(workspaceId: string, currentOwnerId: string, newOwnerId: string): Promise<void> {
+  async transferOwnership(
+    workspaceId: string,
+    currentOwnerId: string,
+    newOwnerId: string,
+  ): Promise<void> {
     const now = new Date().toISOString();
     if (this.useMongo) {
-      const target = await Models.WorkspaceMembership.findOne({ workspaceId, userId: newOwnerId }).lean();
-      if (!target) throw new NotFoundError('Target user is not a member of this workspace');
+      const target = await Models.WorkspaceMembership.findOne({
+        workspaceId,
+        userId: newOwnerId,
+      }).lean();
+      if (!target)
+        throw new NotFoundError(
+          "Target user is not a member of this workspace",
+        );
       await Promise.all([
-        Models.Workspace.updateOne({ id: workspaceId }, { $set: { ownerId: newOwnerId, updatedAt: now } }),
+        Models.Workspace.updateOne(
+          { id: workspaceId },
+          { $set: { ownerId: newOwnerId, updatedAt: now } },
+        ),
         Models.WorkspaceMembership.updateOne(
           { workspaceId, userId: newOwnerId },
-          { $set: { role: 'Owner', updatedAt: now } }
+          { $set: { role: "Owner", updatedAt: now } },
         ),
         Models.WorkspaceMembership.updateOne(
           { workspaceId, userId: currentOwnerId },
-          { $set: { role: 'Admin', updatedAt: now } }
+          { $set: { role: "Admin", updatedAt: now } },
         ),
       ]);
       return;
@@ -1627,17 +1956,18 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     await this.runSerialized(async () => {
       const ws = this.snapshot.workspaces.find((w) => w.id === workspaceId);
       const target = this.snapshot.memberships.find(
-        (m) => m.workspaceId === workspaceId && m.userId === newOwnerId
+        (m) => m.workspaceId === workspaceId && m.userId === newOwnerId,
       );
       const curr = this.snapshot.memberships.find(
-        (m) => m.workspaceId === workspaceId && m.userId === currentOwnerId
+        (m) => m.workspaceId === workspaceId && m.userId === currentOwnerId,
       );
-      if (!ws || !target || !curr) throw new NotFoundError('Ownership transfer target not found');
+      if (!ws || !target || !curr)
+        throw new NotFoundError("Ownership transfer target not found");
       ws.ownerId = newOwnerId;
       ws.updatedAt = now;
-      target.role = 'Owner';
+      target.role = "Owner";
       target.updatedAt = now;
-      curr.role = 'Admin';
+      curr.role = "Admin";
       curr.updatedAt = now;
     });
   }
@@ -1645,11 +1975,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   // ---------------- API KEYS ----------------
 
   async createApiKey(
-    input: Omit<ApiKeyDoc, 'id' | 'createdAt' | 'revokedAt' | 'lastUsedAt'>
+    input: Omit<ApiKeyDoc, "id" | "createdAt" | "revokedAt" | "lastUsedAt">,
   ): Promise<ApiKeyDoc> {
     const doc: ApiKeyDoc = {
       ...input,
-      id: `key_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      id: `key_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
       revokedAt: null,
       lastUsedAt: null,
       createdAt: new Date().toISOString(),
@@ -1666,7 +1996,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   async listApiKeys(workspaceId: string): Promise<ApiKeyDoc[]> {
     if (this.useMongo) {
-      const rows = await Models.ApiKey.find({ workspaceId }).sort({ createdAt: -1 }).lean();
+      const rows = await Models.ApiKey.find({ workspaceId })
+        .sort({ createdAt: -1 })
+        .lean();
       return rows.map((r) => stripMongoFields<ApiKeyDoc>(r));
     }
     return this.snapshot.apiKeys
@@ -1684,19 +2016,30 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     return found ? structuredClone(found) : null;
   }
 
-  async findApiKeyById(workspaceId: string, keyId: string): Promise<ApiKeyDoc | null> {
+  async findApiKeyById(
+    workspaceId: string,
+    keyId: string,
+  ): Promise<ApiKeyDoc | null> {
     if (this.useMongo) {
-      const found = await Models.ApiKey.findOne({ id: keyId, workspaceId }).lean();
+      const found = await Models.ApiKey.findOne({
+        id: keyId,
+        workspaceId,
+      }).lean();
       return found ? stripMongoFields<ApiKeyDoc>(found) : null;
     }
-    const found = this.snapshot.apiKeys.find((k) => k.id === keyId && k.workspaceId === workspaceId);
+    const found = this.snapshot.apiKeys.find(
+      (k) => k.id === keyId && k.workspaceId === workspaceId,
+    );
     return found ? structuredClone(found) : null;
   }
 
   async touchApiKeyLastUsed(keyId: string): Promise<void> {
     const now = new Date().toISOString();
     if (this.useMongo) {
-      await Models.ApiKey.updateOne({ id: keyId }, { $set: { lastUsedAt: now } });
+      await Models.ApiKey.updateOne(
+        { id: keyId },
+        { $set: { lastUsedAt: now } },
+      );
       return;
     }
     const found = this.snapshot.apiKeys.find((k) => k.id === keyId);
@@ -1706,19 +2049,22 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  async revokeApiKey(workspaceId: string, keyId: string): Promise<ApiKeyDoc | null> {
+  async revokeApiKey(
+    workspaceId: string,
+    keyId: string,
+  ): Promise<ApiKeyDoc | null> {
     const now = new Date().toISOString();
     if (this.useMongo) {
       const updated = await Models.ApiKey.findOneAndUpdate(
         { id: keyId, workspaceId, revokedAt: null },
         { $set: { revokedAt: now } },
-        { new: true }
+        { new: true },
       ).lean();
       return updated ? stripMongoFields<ApiKeyDoc>(updated) : null;
     }
     return this.runSerialized(async () => {
       const found = this.snapshot.apiKeys.find(
-        (k) => k.id === keyId && k.workspaceId === workspaceId && !k.revokedAt
+        (k) => k.id === keyId && k.workspaceId === workspaceId && !k.revokedAt,
       );
       if (!found) return null;
       found.revokedAt = now;
@@ -1732,17 +2078,26 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     if (this.useMongo) {
       return Models.Endpoint.countDocuments({ workspaceId });
     }
-    return this.snapshot.endpoints.filter((e) => e.workspaceId === workspaceId).length;
+    return this.snapshot.endpoints.filter((e) => e.workspaceId === workspaceId)
+      .length;
   }
 
   async createEndpoint(
-    input: Omit<EndpointDoc, 'id' | 'createdAt' | 'updatedAt' | 'circuitBreaker'>
+    input: Omit<
+      EndpointDoc,
+      "id" | "createdAt" | "updatedAt" | "circuitBreaker"
+    >,
   ): Promise<EndpointDoc> {
     const now = new Date().toISOString();
     const doc: EndpointDoc = {
       ...input,
-      id: `ep_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
-      circuitBreaker: { state: 'closed', consecutiveFailures: 0, openedAt: null, nextAttemptAt: null },
+      id: `ep_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
+      circuitBreaker: {
+        state: "closed",
+        consecutiveFailures: 0,
+        openedAt: null,
+        nextAttemptAt: null,
+      },
       createdAt: now,
       updatedAt: now,
     };
@@ -1758,7 +2113,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   async listEndpoints(workspaceId: string): Promise<EndpointDoc[]> {
     if (this.useMongo) {
-      const rows = await Models.Endpoint.find({ workspaceId }).sort({ createdAt: -1 }).lean();
+      const rows = await Models.Endpoint.find({ workspaceId })
+        .sort({ createdAt: -1 })
+        .lean();
       return rows.map((r) => stripMongoFields<EndpointDoc>(r));
     }
     return this.snapshot.endpoints
@@ -1767,12 +2124,20 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       .map((e) => structuredClone(e));
   }
 
-  async findEndpointById(workspaceId: string, endpointId: string): Promise<EndpointDoc | null> {
+  async findEndpointById(
+    workspaceId: string,
+    endpointId: string,
+  ): Promise<EndpointDoc | null> {
     if (this.useMongo) {
-      const found = await Models.Endpoint.findOne({ id: endpointId, workspaceId }).lean();
+      const found = await Models.Endpoint.findOne({
+        id: endpointId,
+        workspaceId,
+      }).lean();
       return found ? stripMongoFields<EndpointDoc>(found) : null;
     }
-    const found = this.snapshot.endpoints.find((e) => e.id === endpointId && e.workspaceId === workspaceId);
+    const found = this.snapshot.endpoints.find(
+      (e) => e.id === endpointId && e.workspaceId === workspaceId,
+    );
     return found ? structuredClone(found) : null;
   }
 
@@ -1782,36 +2147,38 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     patch: Partial<
       Pick<
         EndpointDoc,
-        | 'url'
-        | 'description'
-        | 'status'
-        | 'subscribedEventTypes'
-        | 'metadata'
-        | 'rateLimitPerMinute'
-        | 'timeoutMs'
-        | 'maxConcurrency'
-        | 'encryptedSecret'
-        | 'previousEncryptedSecret'
-        | 'secretRotatedAt'
-        | 'lastSuccessfulDeliveryAt'
-        | 'lastFailedDeliveryAt'
-        | 'circuitBreaker'
+        | "url"
+        | "description"
+        | "status"
+        | "subscribedEventTypes"
+        | "metadata"
+        | "rateLimitPerMinute"
+        | "timeoutMs"
+        | "maxConcurrency"
+        | "encryptedSecret"
+        | "previousEncryptedSecret"
+        | "secretRotatedAt"
+        | "lastSuccessfulDeliveryAt"
+        | "lastFailedDeliveryAt"
+        | "circuitBreaker"
       >
-    >
+    >,
   ): Promise<EndpointDoc> {
     const now = new Date().toISOString();
     if (this.useMongo) {
       const updated = await Models.Endpoint.findOneAndUpdate(
         { id: endpointId, workspaceId },
         { $set: { ...patch, updatedAt: now } },
-        { new: true }
+        { new: true },
       ).lean();
-      if (!updated) throw new NotFoundError('Endpoint not found');
+      if (!updated) throw new NotFoundError("Endpoint not found");
       return stripMongoFields<EndpointDoc>(updated);
     }
     return this.runSerialized(async () => {
-      const ep = this.snapshot.endpoints.find((e) => e.id === endpointId && e.workspaceId === workspaceId);
-      if (!ep) throw new NotFoundError('Endpoint not found');
+      const ep = this.snapshot.endpoints.find(
+        (e) => e.id === endpointId && e.workspaceId === workspaceId,
+      );
+      if (!ep) throw new NotFoundError("Endpoint not found");
       Object.assign(ep, patch, { updatedAt: now });
       return structuredClone(ep);
     });
@@ -1819,16 +2186,20 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   async deleteEndpoint(workspaceId: string, endpointId: string): Promise<void> {
     if (this.useMongo) {
-      const res = await Models.Endpoint.deleteOne({ id: endpointId, workspaceId });
-      if (res.deletedCount === 0) throw new NotFoundError('Endpoint not found');
+      const res = await Models.Endpoint.deleteOne({
+        id: endpointId,
+        workspaceId,
+      });
+      if (res.deletedCount === 0) throw new NotFoundError("Endpoint not found");
       return;
     }
     await this.runSerialized(async () => {
       const before = this.snapshot.endpoints.length;
       this.snapshot.endpoints = this.snapshot.endpoints.filter(
-        (e) => !(e.id === endpointId && e.workspaceId === workspaceId)
+        (e) => !(e.id === endpointId && e.workspaceId === workspaceId),
       );
-      if (this.snapshot.endpoints.length === before) throw new NotFoundError('Endpoint not found');
+      if (this.snapshot.endpoints.length === before)
+        throw new NotFoundError("Endpoint not found");
     });
   }
 
@@ -1842,11 +2213,18 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     idempotencyKey?: string | null;
     payloadSizeBytes: number;
     maxAttempts: number;
-  }): Promise<{ event: EventDoc; deliveries: DeliveryDoc[]; outboxCount: number; deduplicated: boolean }> {
+  }): Promise<{
+    event: EventDoc;
+    deliveries: DeliveryDoc[];
+    outboxCount: number;
+    deduplicated: boolean;
+  }> {
     const now = new Date().toISOString();
 
     if (this.useMongo) {
-      const executeMongoIngest = async (session: mongoose.ClientSession | null) => {
+      const executeMongoIngest = async (
+        session: mongoose.ClientSession | null,
+      ) => {
         if (params.idempotencyKey) {
           const q = Models.Event.findOne({
             workspaceId: params.workspaceId,
@@ -1863,7 +2241,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
             const existingDeliveries = await dq.lean<DeliveryDoc[]>();
             return {
               event: stripMongoFields<EventDoc>(existing),
-              deliveries: existingDeliveries.map((d) => stripMongoFields<DeliveryDoc>(d)),
+              deliveries: existingDeliveries.map((d) =>
+                stripMongoFields<DeliveryDoc>(d),
+              ),
               outboxCount: 0,
               deduplicated: true,
             };
@@ -1872,33 +2252,33 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
         const eq = Models.Endpoint.find({
           workspaceId: params.workspaceId,
-          status: 'enabled',
+          status: "enabled",
         });
         if (session) eq.session(session);
         const allEndpoints = await eq.lean();
         const eligible = allEndpoints.filter((ep) =>
-          matchesEventType(ep.subscribedEventTypes, params.type)
+          matchesEventType(ep.subscribedEventTypes, params.type),
         );
 
         const eventDoc: EventDoc = {
-          id: `evt_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
+          id: `evt_${crypto.randomUUID().replace(/-/g, "").slice(0, 18)}`,
           workspaceId: params.workspaceId,
           type: params.type,
           data: params.data,
           metadata: params.metadata,
           idempotencyKey: params.idempotencyKey || null,
           payloadSizeBytes: params.payloadSizeBytes,
-          status: eligible.length > 0 ? 'processing' : 'delivered',
+          status: eligible.length > 0 ? "processing" : "delivered",
           createdAt: now,
         };
 
         const deliveryDocs: DeliveryDoc[] = eligible.map((ep) => ({
-          id: `del_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
+          id: `del_${crypto.randomUUID().replace(/-/g, "").slice(0, 18)}`,
           workspaceId: params.workspaceId,
           eventId: eventDoc.id,
           endpointId: ep.id,
           eventType: params.type,
-          status: 'queued',
+          status: "queued",
           attemptCount: 0,
           maxAttempts: params.maxAttempts,
           nextAttemptAt: now,
@@ -1913,18 +2293,18 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         }));
 
         const outboxDocs: OutboxRecordDoc[] = deliveryDocs.map((del) => ({
-          id: `out_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
+          id: `out_${crypto.randomUUID().replace(/-/g, "").slice(0, 18)}`,
           workspaceId: params.workspaceId,
           eventId: eventDoc.id,
           deliveryId: del.id,
-          topic: 'webhook.delivery',
+          topic: "webhook.delivery",
           payload: {
             deliveryId: del.id,
             workspaceId: params.workspaceId,
             eventId: eventDoc.id,
             endpointId: del.endpointId,
           },
-          status: 'pending',
+          status: "pending",
           lockOwner: null,
           lockedAt: null,
           attempts: 0,
@@ -1955,7 +2335,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         };
       };
 
-      const session = this.mongoReplicaSet ? await mongoose.startSession() : null;
+      const session = this.mongoReplicaSet
+        ? await mongoose.startSession()
+        : null;
       try {
         if (session) {
           let result: {
@@ -1971,7 +2353,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         }
         return await executeMongoIngest(null);
       } catch (err: unknown) {
-        if ((err as { code?: number })?.code === 11000 && params.idempotencyKey) {
+        if (
+          (err as { code?: number })?.code === 11000 &&
+          params.idempotencyKey
+        ) {
           const existing = await Models.Event.findOne({
             workspaceId: params.workspaceId,
             idempotencyKey: params.idempotencyKey,
@@ -1983,7 +2368,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
             }).lean<DeliveryDoc[]>();
             return {
               event: stripMongoFields<EventDoc>(existing),
-              deliveries: existingDeliveries.map((d) => stripMongoFields<DeliveryDoc>(d)),
+              deliveries: existingDeliveries.map((d) =>
+                stripMongoFields<DeliveryDoc>(d),
+              ),
               outboxCount: 0,
               deduplicated: true,
             };
@@ -1998,11 +2385,14 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     return this.runSerialized(async () => {
       if (params.idempotencyKey) {
         const existing = this.snapshot.events.find(
-          (e) => e.workspaceId === params.workspaceId && e.idempotencyKey === params.idempotencyKey
+          (e) =>
+            e.workspaceId === params.workspaceId &&
+            e.idempotencyKey === params.idempotencyKey,
         );
         if (existing) {
           const existingDeliveries = this.snapshot.deliveries.filter(
-            (d) => d.workspaceId === params.workspaceId && d.eventId === existing.id
+            (d) =>
+              d.workspaceId === params.workspaceId && d.eventId === existing.id,
           );
           return {
             event: structuredClone(existing),
@@ -2016,29 +2406,29 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       const eligible = this.snapshot.endpoints.filter(
         (ep) =>
           ep.workspaceId === params.workspaceId &&
-          ep.status === 'enabled' &&
-          matchesEventType(ep.subscribedEventTypes, params.type)
+          ep.status === "enabled" &&
+          matchesEventType(ep.subscribedEventTypes, params.type),
       );
 
       const eventDoc: EventDoc = {
-        id: `evt_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
+        id: `evt_${crypto.randomUUID().replace(/-/g, "").slice(0, 18)}`,
         workspaceId: params.workspaceId,
         type: params.type,
         data: params.data,
         metadata: params.metadata,
         idempotencyKey: params.idempotencyKey || null,
         payloadSizeBytes: params.payloadSizeBytes,
-        status: eligible.length > 0 ? 'processing' : 'delivered',
+        status: eligible.length > 0 ? "processing" : "delivered",
         createdAt: now,
       };
 
       const deliveryDocs: DeliveryDoc[] = eligible.map((ep) => ({
-        id: `del_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
+        id: `del_${crypto.randomUUID().replace(/-/g, "").slice(0, 18)}`,
         workspaceId: params.workspaceId,
         eventId: eventDoc.id,
         endpointId: ep.id,
         eventType: params.type,
-        status: 'queued',
+        status: "queued",
         attemptCount: 0,
         maxAttempts: params.maxAttempts,
         nextAttemptAt: now,
@@ -2053,18 +2443,18 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       }));
 
       const outboxDocs: OutboxRecordDoc[] = deliveryDocs.map((del) => ({
-        id: `out_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
+        id: `out_${crypto.randomUUID().replace(/-/g, "").slice(0, 18)}`,
         workspaceId: params.workspaceId,
         eventId: eventDoc.id,
         deliveryId: del.id,
-        topic: 'webhook.delivery',
+        topic: "webhook.delivery",
         payload: {
           deliveryId: del.id,
           workspaceId: params.workspaceId,
           eventId: eventDoc.id,
           endpointId: del.endpointId,
         },
-        status: 'pending',
+        status: "pending",
         lockOwner: null,
         lockedAt: null,
         attempts: 0,
@@ -2096,25 +2486,37 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }): Promise<{ items: EventDoc[]; nextCursor: string | null }> {
     const limit = Math.min(Math.max(params.limit || 25, 1), 100);
     if (this.useMongo) {
-      const query: Record<string, unknown> = { workspaceId: params.workspaceId };
+      const query: Record<string, unknown> = {
+        workspaceId: params.workspaceId,
+      };
       if (params.type) query.type = params.type;
       if (params.status) query.status = params.status;
       if (params.cursor) query.createdAt = { $lt: new Date(params.cursor) };
       if (params.search) {
-        const escaped = params.search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const escaped = params.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
         query.$or = [
-          { id: { $regex: escaped, $options: 'i' } },
-          { type: { $regex: escaped, $options: 'i' } },
-          { idempotencyKey: { $regex: escaped, $options: 'i' } },
+          { id: { $regex: escaped, $options: "i" } },
+          { type: { $regex: escaped, $options: "i" } },
+          { idempotencyKey: { $regex: escaped, $options: "i" } },
         ];
       }
-      const rows = await Models.Event.find(query).sort({ createdAt: -1 }).limit(limit + 1).lean();
+      const rows = await Models.Event.find(query)
+        .sort({ createdAt: -1 })
+        .limit(limit + 1)
+        .lean();
       const hasMore = rows.length > limit;
-      const items = rows.slice(0, limit).map((r) => stripMongoFields<EventDoc>(r));
-      return { items, nextCursor: hasMore ? items[items.length - 1].createdAt : null };
+      const items = rows
+        .slice(0, limit)
+        .map((r) => stripMongoFields<EventDoc>(r));
+      return {
+        items,
+        nextCursor: hasMore ? items[items.length - 1].createdAt : null,
+      };
     }
 
-    let list = this.snapshot.events.filter((e) => e.workspaceId === params.workspaceId);
+    let list = this.snapshot.events.filter(
+      (e) => e.workspaceId === params.workspaceId,
+    );
     if (params.type) list = list.filter((e) => e.type === params.type);
     if (params.status) list = list.filter((e) => e.status === params.status);
     if (params.search) {
@@ -2123,8 +2525,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         (e) =>
           e.id.toLowerCase().includes(q) ||
           e.type.toLowerCase().includes(q) ||
-          (e.idempotencyKey || '').toLowerCase().includes(q) ||
-          JSON.stringify(e.data).toLowerCase().includes(q)
+          (e.idempotencyKey || "").toLowerCase().includes(q) ||
+          JSON.stringify(e.data).toLowerCase().includes(q),
       );
     }
     list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -2133,37 +2535,61 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
     const hasMore = list.length > limit;
     const items = list.slice(0, limit).map((e) => structuredClone(e));
-    return { items, nextCursor: hasMore ? items[items.length - 1].createdAt : null };
+    return {
+      items,
+      nextCursor: hasMore ? items[items.length - 1].createdAt : null,
+    };
   }
 
-  async findEventById(workspaceId: string, eventId: string): Promise<EventDoc | null> {
+  async findEventById(
+    workspaceId: string,
+    eventId: string,
+  ): Promise<EventDoc | null> {
     if (this.useMongo) {
-      const found = await Models.Event.findOne({ id: eventId, workspaceId }).lean();
+      const found = await Models.Event.findOne({
+        id: eventId,
+        workspaceId,
+      }).lean();
       return found ? stripMongoFields<EventDoc>(found) : null;
     }
-    const found = this.snapshot.events.find((e) => e.id === eventId && e.workspaceId === workspaceId);
+    const found = this.snapshot.events.find(
+      (e) => e.id === eventId && e.workspaceId === workspaceId,
+    );
     return found ? structuredClone(found) : null;
   }
 
   async updateEventStatus(workspaceId: string, eventId: string): Promise<void> {
-    const deliveries = await this.listDeliveries({ workspaceId, eventId, limit: 200 });
+    const deliveries = await this.listDeliveries({
+      workspaceId,
+      eventId,
+      limit: 200,
+    });
     if (deliveries.items.length === 0) return;
     const statuses = deliveries.items.map((d) => d.status);
-    let next: EventDoc['status'] = 'processing';
-    if (statuses.every((s) => s === 'succeeded' || s === 'cancelled')) next = 'delivered';
-    else if (statuses.every((s) => s === 'failed' || s === 'dlq')) next = 'failed';
+    let next: EventDoc["status"] = "processing";
+    if (statuses.every((s) => s === "succeeded" || s === "cancelled"))
+      next = "delivered";
+    else if (statuses.every((s) => s === "failed" || s === "dlq"))
+      next = "failed";
     else if (
-      statuses.some((s) => s === 'succeeded') &&
-      statuses.some((s) => s === 'failed' || s === 'dlq') &&
-      !statuses.some((s) => s === 'queued' || s === 'processing' || s === 'retrying')
+      statuses.some((s) => s === "succeeded") &&
+      statuses.some((s) => s === "failed" || s === "dlq") &&
+      !statuses.some(
+        (s) => s === "queued" || s === "processing" || s === "retrying",
+      )
     ) {
-      next = 'partial_failure';
+      next = "partial_failure";
     }
     if (this.useMongo) {
-      await Models.Event.updateOne({ id: eventId, workspaceId }, { $set: { status: next } });
+      await Models.Event.updateOne(
+        { id: eventId, workspaceId },
+        { $set: { status: next } },
+      );
       return;
     }
-    const evt = this.snapshot.events.find((e) => e.id === eventId && e.workspaceId === workspaceId);
+    const evt = this.snapshot.events.find(
+      (e) => e.id === eventId && e.workspaceId === workspaceId,
+    );
     if (evt) {
       evt.status = next;
       this.schedulePersist();
@@ -2182,39 +2608,63 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }): Promise<{ items: DeliveryDoc[]; nextCursor: string | null }> {
     const limit = Math.min(Math.max(params.limit || 25, 1), 200);
     if (this.useMongo) {
-      const query: Record<string, unknown> = { workspaceId: params.workspaceId };
+      const query: Record<string, unknown> = {
+        workspaceId: params.workspaceId,
+      };
       if (params.endpointId) query.endpointId = params.endpointId;
       if (params.eventId) query.eventId = params.eventId;
       if (params.status) query.status = params.status;
       if (params.cursor) query.createdAt = { $lt: new Date(params.cursor) };
-      const rows = await Models.Delivery.find(query).sort({ createdAt: -1 }).limit(limit + 1).lean();
+      const rows = await Models.Delivery.find(query)
+        .sort({ createdAt: -1 })
+        .limit(limit + 1)
+        .lean();
       const hasMore = rows.length > limit;
-      const items = rows.slice(0, limit).map((r) => stripMongoFields<DeliveryDoc>(r));
-      return { items, nextCursor: hasMore ? items[items.length - 1].createdAt : null };
+      const items = rows
+        .slice(0, limit)
+        .map((r) => stripMongoFields<DeliveryDoc>(r));
+      return {
+        items,
+        nextCursor: hasMore ? items[items.length - 1].createdAt : null,
+      };
     }
-    let list = this.snapshot.deliveries.filter((d) => d.workspaceId === params.workspaceId);
-    if (params.endpointId) list = list.filter((d) => d.endpointId === params.endpointId);
+    let list = this.snapshot.deliveries.filter(
+      (d) => d.workspaceId === params.workspaceId,
+    );
+    if (params.endpointId)
+      list = list.filter((d) => d.endpointId === params.endpointId);
     if (params.eventId) list = list.filter((d) => d.eventId === params.eventId);
     if (params.status) list = list.filter((d) => d.status === params.status);
     list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     if (params.cursor) list = list.filter((d) => d.createdAt < params.cursor!);
     const hasMore = list.length > limit;
     const items = list.slice(0, limit).map((d) => structuredClone(d));
-    return { items, nextCursor: hasMore ? items[items.length - 1].createdAt : null };
+    return {
+      items,
+      nextCursor: hasMore ? items[items.length - 1].createdAt : null,
+    };
   }
 
-  async findDeliveryById(workspaceId: string, deliveryId: string): Promise<DeliveryDoc | null> {
+  async findDeliveryById(
+    workspaceId: string,
+    deliveryId: string,
+  ): Promise<DeliveryDoc | null> {
     if (this.useMongo) {
-      const found = await Models.Delivery.findOne({ id: deliveryId, workspaceId }).lean();
+      const found = await Models.Delivery.findOne({
+        id: deliveryId,
+        workspaceId,
+      }).lean();
       return found ? stripMongoFields<DeliveryDoc>(found) : null;
     }
     const found = this.snapshot.deliveries.find(
-      (d) => d.id === deliveryId && d.workspaceId === workspaceId
+      (d) => d.id === deliveryId && d.workspaceId === workspaceId,
     );
     return found ? structuredClone(found) : null;
   }
 
-  async findDeliveryByIdInternal(deliveryId: string): Promise<DeliveryDoc | null> {
+  async findDeliveryByIdInternal(
+    deliveryId: string,
+  ): Promise<DeliveryDoc | null> {
     if (this.useMongo) {
       const found = await Models.Delivery.findOne({ id: deliveryId }).lean();
       return found ? stripMongoFields<DeliveryDoc>(found) : null;
@@ -2228,25 +2678,25 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     patch: Partial<
       Pick<
         DeliveryDoc,
-        | 'status'
-        | 'attemptCount'
-        | 'maxAttempts'
-        | 'nextAttemptAt'
-        | 'lastAttemptAt'
-        | 'completedAt'
-        | 'lastHttpStatus'
-        | 'lastError'
-        | 'dlqReason'
-        | 'dlqEnteredAt'
+        | "status"
+        | "attemptCount"
+        | "maxAttempts"
+        | "nextAttemptAt"
+        | "lastAttemptAt"
+        | "completedAt"
+        | "lastHttpStatus"
+        | "lastError"
+        | "dlqReason"
+        | "dlqEnteredAt"
       >
-    >
+    >,
   ): Promise<DeliveryDoc | null> {
     const now = new Date().toISOString();
     if (this.useMongo) {
       const updated = await Models.Delivery.findOneAndUpdate(
         { id: deliveryId },
         { $set: { ...patch, updatedAt: now } },
-        { new: true }
+        { new: true },
       ).lean();
       return updated ? stripMongoFields<DeliveryDoc>(updated) : null;
     }
@@ -2259,11 +2709,11 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   async createDeliveryAttempt(
-    input: Omit<DeliveryAttemptDoc, 'id' | 'createdAt'>
+    input: Omit<DeliveryAttemptDoc, "id" | "createdAt">,
   ): Promise<DeliveryAttemptDoc> {
     const doc: DeliveryAttemptDoc = {
       ...input,
-      id: `att_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
+      id: `att_${crypto.randomUUID().replace(/-/g, "").slice(0, 18)}`,
       createdAt: new Date().toISOString(),
     };
     if (this.useMongo) {
@@ -2276,34 +2726,44 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async listDeliveryAttempts(workspaceId: string, deliveryId: string): Promise<DeliveryAttemptDoc[]> {
+  async listDeliveryAttempts(
+    workspaceId: string,
+    deliveryId: string,
+  ): Promise<DeliveryAttemptDoc[]> {
     if (this.useMongo) {
-      const rows = await Models.DeliveryAttempt.find({ workspaceId, deliveryId })
+      const rows = await Models.DeliveryAttempt.find({
+        workspaceId,
+        deliveryId,
+      })
         .sort({ attemptNumber: 1 })
         .lean();
       return rows.map((r) => stripMongoFields<DeliveryAttemptDoc>(r));
     }
     return this.snapshot.deliveryAttempts
-      .filter((a) => a.workspaceId === workspaceId && a.deliveryId === deliveryId)
+      .filter(
+        (a) => a.workspaceId === workspaceId && a.deliveryId === deliveryId,
+      )
       .sort((a, b) => a.attemptNumber - b.attemptNumber)
       .map((a) => structuredClone(a));
   }
 
-  async enqueueOutboxForReplay(delivery: DeliveryDoc): Promise<OutboxRecordDoc> {
+  async enqueueOutboxForReplay(
+    delivery: DeliveryDoc,
+  ): Promise<OutboxRecordDoc> {
     const now = new Date().toISOString();
     const outbox: OutboxRecordDoc = {
-      id: `out_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
+      id: `out_${crypto.randomUUID().replace(/-/g, "").slice(0, 18)}`,
       workspaceId: delivery.workspaceId,
       eventId: delivery.eventId,
       deliveryId: delivery.id,
-      topic: 'webhook.delivery',
+      topic: "webhook.delivery",
       payload: {
         deliveryId: delivery.id,
         workspaceId: delivery.workspaceId,
         eventId: delivery.eventId,
         endpointId: delivery.endpointId,
       },
-      status: 'pending',
+      status: "pending",
       lockOwner: null,
       lockedAt: null,
       attempts: 0,
@@ -2316,24 +2776,24 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         { id: delivery.id, workspaceId: delivery.workspaceId },
         {
           $set: {
-            status: 'queued',
+            status: "queued",
             nextAttemptAt: now,
             completedAt: null,
             dlqReason: null,
             dlqEnteredAt: null,
             updatedAt: now,
           },
-        }
+        },
       );
       await Models.OutboxRecord.create(outbox);
       return outbox;
     }
     return this.runSerialized(async () => {
       const target = this.snapshot.deliveries.find(
-        (d) => d.id === delivery.id && d.workspaceId === delivery.workspaceId
+        (d) => d.id === delivery.id && d.workspaceId === delivery.workspaceId,
       );
       if (target) {
-        target.status = 'queued';
+        target.status = "queued";
         target.nextAttemptAt = now;
         target.completedAt = null;
         target.dlqReason = null;
@@ -2347,7 +2807,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   // ---------------- OUTBOX DISPATCHER HELPERS ----------------
 
-  async claimPendingOutboxBatch(lockOwner: string, limit = 25): Promise<OutboxRecordDoc[]> {
+  async claimPendingOutboxBatch(
+    lockOwner: string,
+    limit = 25,
+  ): Promise<OutboxRecordDoc[]> {
     const now = new Date().toISOString();
     const staleBefore = new Date(Date.now() - 30_000).toISOString();
 
@@ -2357,15 +2820,15 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         const doc = await Models.OutboxRecord.findOneAndUpdate(
           {
             $or: [
-              { status: 'pending' },
-              { status: 'claimed', lockedAt: { $lt: staleBefore } },
+              { status: "pending" },
+              { status: "claimed", lockedAt: { $lt: staleBefore } },
             ],
           },
           {
-            $set: { status: 'claimed', lockOwner, lockedAt: now },
+            $set: { status: "claimed", lockOwner, lockedAt: now },
             $inc: { attempts: 1 },
           },
-          { sort: { createdAt: 1 }, new: true }
+          { sort: { createdAt: 1 }, new: true },
         ).lean();
         if (!doc) break;
         claimed.push(stripMongoFields<OutboxRecordDoc>(doc));
@@ -2375,11 +2838,15 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     return this.runSerialized(async () => {
       const candidates = this.snapshot.outboxRecords
-        .filter((r) => r.status === 'pending' || (r.status === 'claimed' && (r.lockedAt || '') < staleBefore))
+        .filter(
+          (r) =>
+            r.status === "pending" ||
+            (r.status === "claimed" && (r.lockedAt || "") < staleBefore),
+        )
         .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
         .slice(0, limit);
       for (const rec of candidates) {
-        rec.status = 'claimed';
+        rec.status = "claimed";
         rec.lockOwner = lockOwner;
         rec.lockedAt = now;
         rec.attempts += 1;
@@ -2393,14 +2860,14 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     if (this.useMongo) {
       await Models.OutboxRecord.updateOne(
         { id: outboxId },
-        { $set: { status: 'published', publishedAt: now, lockOwner: null } }
+        { $set: { status: "published", publishedAt: now, lockOwner: null } },
       );
       return;
     }
     await this.runSerialized(async () => {
       const rec = this.snapshot.outboxRecords.find((r) => r.id === outboxId);
       if (rec) {
-        rec.status = 'published';
+        rec.status = "published";
         rec.publishedAt = now;
         rec.lockOwner = null;
       }
@@ -2411,14 +2878,21 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     if (this.useMongo) {
       await Models.OutboxRecord.updateOne(
         { id: outboxId },
-        { $set: { status: 'pending', lockOwner: null, lockedAt: null, lastError: errorMsg } }
+        {
+          $set: {
+            status: "pending",
+            lockOwner: null,
+            lockedAt: null,
+            lastError: errorMsg,
+          },
+        },
       );
       return;
     }
     await this.runSerialized(async () => {
       const rec = this.snapshot.outboxRecords.find((r) => r.id === outboxId);
       if (rec) {
-        rec.status = 'pending';
+        rec.status = "pending";
         rec.lockOwner = null;
         rec.lockedAt = null;
         rec.lastError = errorMsg;
@@ -2426,12 +2900,14 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async findOrphanedQueuedDeliveries(olderThanMs = 15_000): Promise<DeliveryDoc[]> {
+  async findOrphanedQueuedDeliveries(
+    olderThanMs = 15_000,
+  ): Promise<DeliveryDoc[]> {
     const cutoffDate = new Date(Date.now() - olderThanMs);
     const cutoff = cutoffDate.toISOString();
     if (this.useMongo) {
       const queued = await Models.Delivery.find({
-        status: 'queued',
+        status: "queued",
         updatedAt: { $lt: cutoffDate },
       })
         .limit(50)
@@ -2440,7 +2916,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       for (const d of queued) {
         const pendingOutbox = await Models.OutboxRecord.findOne({
           deliveryId: d.id,
-          status: { $in: ['pending', 'claimed'] },
+          status: { $in: ["pending", "claimed"] },
         }).lean();
         if (!pendingOutbox) result.push(stripMongoFields<DeliveryDoc>(d));
       }
@@ -2448,40 +2924,53 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     }
     return this.snapshot.deliveries
       .filter((d) => {
-        if (d.status !== 'queued' || d.updatedAt >= cutoff) return false;
+        if (d.status !== "queued" || d.updatedAt >= cutoff) return false;
         return !this.snapshot.outboxRecords.some(
-          (o) => o.deliveryId === d.id && (o.status === 'pending' || o.status === 'claimed')
+          (o) =>
+            o.deliveryId === d.id &&
+            (o.status === "pending" || o.status === "claimed"),
         );
       })
       .slice(0, 50)
       .map((d) => structuredClone(d));
   }
 
-  async countOutboxBacklog(): Promise<{ pending: number; claimed: number; stuck: number }> {
+  async countOutboxBacklog(): Promise<{
+    pending: number;
+    claimed: number;
+    stuck: number;
+  }> {
     const staleBefore = new Date(Date.now() - 30_000).toISOString();
     if (this.useMongo) {
       const [pending, claimed, stuck] = await Promise.all([
-        Models.OutboxRecord.countDocuments({ status: 'pending' }),
-        Models.OutboxRecord.countDocuments({ status: 'claimed' }),
-        Models.OutboxRecord.countDocuments({ status: 'claimed', lockedAt: { $lt: staleBefore } }),
+        Models.OutboxRecord.countDocuments({ status: "pending" }),
+        Models.OutboxRecord.countDocuments({ status: "claimed" }),
+        Models.OutboxRecord.countDocuments({
+          status: "claimed",
+          lockedAt: { $lt: staleBefore },
+        }),
       ]);
       return { pending, claimed, stuck };
     }
     return {
-      pending: this.snapshot.outboxRecords.filter((o) => o.status === 'pending').length,
-      claimed: this.snapshot.outboxRecords.filter((o) => o.status === 'claimed').length,
+      pending: this.snapshot.outboxRecords.filter((o) => o.status === "pending")
+        .length,
+      claimed: this.snapshot.outboxRecords.filter((o) => o.status === "claimed")
+        .length,
       stuck: this.snapshot.outboxRecords.filter(
-        (o) => o.status === 'claimed' && (o.lockedAt || '') < staleBefore
+        (o) => o.status === "claimed" && (o.lockedAt || "") < staleBefore,
       ).length,
     };
   }
 
   // ---------------- AUDIT LOGS ----------------
 
-  async appendAuditLog(input: Omit<AuditLogDoc, 'id' | 'createdAt'>): Promise<AuditLogDoc> {
+  async appendAuditLog(
+    input: Omit<AuditLogDoc, "id" | "createdAt">,
+  ): Promise<AuditLogDoc> {
     const doc: AuditLogDoc = {
       ...input,
-      id: `aud_${crypto.randomUUID().replace(/-/g, '').slice(0, 18)}`,
+      id: `aud_${crypto.randomUUID().replace(/-/g, "").slice(0, 18)}`,
       createdAt: new Date().toISOString(),
     };
     if (this.useMongo) {
@@ -2502,21 +2991,36 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }): Promise<{ items: AuditLogDoc[]; nextCursor: string | null }> {
     const limit = Math.min(Math.max(params.limit || 30, 1), 100);
     if (this.useMongo) {
-      const query: Record<string, unknown> = { workspaceId: params.workspaceId };
+      const query: Record<string, unknown> = {
+        workspaceId: params.workspaceId,
+      };
       if (params.action) query.action = params.action;
       if (params.cursor) query.createdAt = { $lt: new Date(params.cursor) };
-      const rows = await Models.AuditLog.find(query).sort({ createdAt: -1 }).limit(limit + 1).lean();
+      const rows = await Models.AuditLog.find(query)
+        .sort({ createdAt: -1 })
+        .limit(limit + 1)
+        .lean();
       const hasMore = rows.length > limit;
-      const items = rows.slice(0, limit).map((r) => stripMongoFields<AuditLogDoc>(r));
-      return { items, nextCursor: hasMore ? items[items.length - 1].createdAt : null };
+      const items = rows
+        .slice(0, limit)
+        .map((r) => stripMongoFields<AuditLogDoc>(r));
+      return {
+        items,
+        nextCursor: hasMore ? items[items.length - 1].createdAt : null,
+      };
     }
-    let list = this.snapshot.auditLogs.filter((l) => l.workspaceId === params.workspaceId);
+    let list = this.snapshot.auditLogs.filter(
+      (l) => l.workspaceId === params.workspaceId,
+    );
     if (params.action) list = list.filter((l) => l.action === params.action);
     list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     if (params.cursor) list = list.filter((l) => l.createdAt < params.cursor!);
     const hasMore = list.length > limit;
     const items = list.slice(0, limit).map((l) => structuredClone(l));
-    return { items, nextCursor: hasMore ? items[items.length - 1].createdAt : null };
+    return {
+      items,
+      nextCursor: hasMore ? items[items.length - 1].createdAt : null,
+    };
   }
 
   // ---------------- ANALYTICS ----------------
@@ -2560,7 +3064,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       avgLatencyMs: number;
     }>;
   }> {
-    const fromIso = params.fromIso || new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    const fromIso =
+      params.fromIso ||
+      new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
     const toIso = params.toIso || new Date().toISOString();
 
     let events: EventDoc[];
@@ -2606,7 +3112,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           e.workspaceId === params.workspaceId &&
           e.createdAt >= fromIso &&
           e.createdAt <= toIso &&
-          (!params.eventType || e.type === params.eventType)
+          (!params.eventType || e.type === params.eventType),
       );
       deliveries = this.snapshot.deliveries.filter(
         (d) =>
@@ -2614,75 +3120,110 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           d.createdAt >= fromIso &&
           d.createdAt <= toIso &&
           (!params.endpointId || d.endpointId === params.endpointId) &&
-          (!params.eventType || d.eventType === params.eventType)
+          (!params.eventType || d.eventType === params.eventType),
       );
       attempts = this.snapshot.deliveryAttempts.filter(
         (a) =>
           a.workspaceId === params.workspaceId &&
           a.createdAt >= fromIso &&
           a.createdAt <= toIso &&
-          (!params.endpointId || a.endpointId === params.endpointId)
+          (!params.endpointId || a.endpointId === params.endpointId),
       );
-      endpoints = this.snapshot.endpoints.filter((ep) => ep.workspaceId === params.workspaceId);
+      endpoints = this.snapshot.endpoints.filter(
+        (ep) => ep.workspaceId === params.workspaceId,
+      );
     }
 
     const totalEvents = events.length;
     const totalDeliveries = deliveries.length;
-    const succeededDeliveries = deliveries.filter((d) => d.status === 'succeeded').length;
-    const dlqDeliveries = deliveries.filter((d) => d.status === 'dlq').length;
-    const failedDeliveries = deliveries.filter((d) => d.status === 'failed' || d.status === 'dlq').length;
+    const succeededDeliveries = deliveries.filter(
+      (d) => d.status === "succeeded",
+    ).length;
+    const dlqDeliveries = deliveries.filter((d) => d.status === "dlq").length;
+    const failedDeliveries = deliveries.filter(
+      (d) => d.status === "failed" || d.status === "dlq",
+    ).length;
     const pendingDeliveries = deliveries.filter(
-      (d) => d.status === 'queued' || d.status === 'processing' || d.status === 'retrying'
+      (d) =>
+        d.status === "queued" ||
+        d.status === "processing" ||
+        d.status === "retrying",
     ).length;
 
     const terminalCount = succeededDeliveries + failedDeliveries;
     const successRatePercent =
-      terminalCount === 0 ? 100 : Number(((succeededDeliveries / terminalCount) * 100).toFixed(2));
+      terminalCount === 0
+        ? 100
+        : Number(((succeededDeliveries / terminalCount) * 100).toFixed(2));
 
     const durations = attempts.map((a) => a.durationMs).sort((a, b) => a - b);
     const avgLatencyMs =
       durations.length === 0
         ? 0
-        : Math.round(durations.reduce((acc, v) => acc + v, 0) / durations.length);
-    const p95Idx = durations.length === 0 ? 0 : Math.min(durations.length - 1, Math.floor(durations.length * 0.95));
+        : Math.round(
+            durations.reduce((acc, v) => acc + v, 0) / durations.length,
+          );
+    const p95Idx =
+      durations.length === 0
+        ? 0
+        : Math.min(durations.length - 1, Math.floor(durations.length * 0.95));
     const p95LatencyMs = durations.length === 0 ? 0 : durations[p95Idx];
     const retryCount = attempts.filter((a) => a.attemptNumber > 1).length;
 
     const buckets = new Map<
       string,
-      { bucket: string; events: number; succeeded: number; failed: number; retrying: number }
+      {
+        bucket: string;
+        events: number;
+        succeeded: number;
+        failed: number;
+        retrying: number;
+      }
     >();
     const ensureBucket = (key: string) => {
       if (!buckets.has(key)) {
-        buckets.set(key, { bucket: key, events: 0, succeeded: 0, failed: 0, retrying: 0 });
+        buckets.set(key, {
+          bucket: key,
+          events: 0,
+          succeeded: 0,
+          failed: 0,
+          retrying: 0,
+        });
       }
       return buckets.get(key)!;
     };
 
     for (const ev of events) {
-      const hour = ev.createdAt.slice(0, 13) + ':00';
+      const hour = ev.createdAt.slice(0, 13) + ":00";
       ensureBucket(hour).events += 1;
     }
     for (const del of deliveries) {
-      const hour = del.createdAt.slice(0, 13) + ':00';
+      const hour = del.createdAt.slice(0, 13) + ":00";
       const b = ensureBucket(hour);
-      if (del.status === 'succeeded') b.succeeded += 1;
-      else if (del.status === 'failed' || del.status === 'dlq') b.failed += 1;
-      else if (del.status === 'retrying') b.retrying += 1;
+      if (del.status === "succeeded") b.succeeded += 1;
+      else if (del.status === "failed" || del.status === "dlq") b.failed += 1;
+      else if (del.status === "retrying") b.retrying += 1;
     }
 
-    const series = Array.from(buckets.values()).sort((a, b) => a.bucket.localeCompare(b.bucket));
+    const series = Array.from(buckets.values()).sort((a, b) =>
+      a.bucket.localeCompare(b.bucket),
+    );
 
     const endpointHealth = endpoints.map((ep) => {
       const epDeliveries = deliveries.filter((d) => d.endpointId === ep.id);
       const epAttempts = attempts.filter((a) => a.endpointId === ep.id);
-      const succ = epDeliveries.filter((d) => d.status === 'succeeded').length;
-      const fail = epDeliveries.filter((d) => d.status === 'failed' || d.status === 'dlq').length;
+      const succ = epDeliveries.filter((d) => d.status === "succeeded").length;
+      const fail = epDeliveries.filter(
+        (d) => d.status === "failed" || d.status === "dlq",
+      ).length;
       const term = succ + fail;
       const avg =
         epAttempts.length === 0
           ? 0
-          : Math.round(epAttempts.reduce((acc, a) => acc + a.durationMs, 0) / epAttempts.length);
+          : Math.round(
+              epAttempts.reduce((acc, a) => acc + a.durationMs, 0) /
+                epAttempts.length,
+            );
       return {
         endpointId: ep.id,
         url: ep.url,
@@ -2691,7 +3232,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         total: epDeliveries.length,
         succeeded: succ,
         failed: fail,
-        successRatePercent: term === 0 ? 100 : Number(((succ / term) * 100).toFixed(1)),
+        successRatePercent:
+          term === 0 ? 100 : Number(((succ / term) * 100).toFixed(1)),
         avgLatencyMs: avg,
       };
     });
@@ -2728,66 +3270,95 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     const startIso = monthStart.toISOString();
 
     if (this.useMongo) {
-      const [endpoints, members, eventsThisMonth, deliveriesThisMonth, activeProcessing] =
-        await Promise.all([
-          Models.Endpoint.countDocuments({ workspaceId }),
-          Models.WorkspaceMembership.countDocuments({ workspaceId }),
-          Models.Event.countDocuments({ workspaceId, createdAt: { $gte: monthStart } }),
-          Models.Delivery.countDocuments({ workspaceId, createdAt: { $gte: monthStart } }),
-          Models.Delivery.countDocuments({ workspaceId, status: 'processing' }),
-        ]);
-      return { endpoints, members, eventsThisMonth, deliveriesThisMonth, activeProcessing };
+      const [
+        endpoints,
+        members,
+        eventsThisMonth,
+        deliveriesThisMonth,
+        activeProcessing,
+      ] = await Promise.all([
+        Models.Endpoint.countDocuments({ workspaceId }),
+        Models.WorkspaceMembership.countDocuments({ workspaceId }),
+        Models.Event.countDocuments({
+          workspaceId,
+          createdAt: { $gte: monthStart },
+        }),
+        Models.Delivery.countDocuments({
+          workspaceId,
+          createdAt: { $gte: monthStart },
+        }),
+        Models.Delivery.countDocuments({ workspaceId, status: "processing" }),
+      ]);
+      return {
+        endpoints,
+        members,
+        eventsThisMonth,
+        deliveriesThisMonth,
+        activeProcessing,
+      };
     }
 
     return {
-      endpoints: this.snapshot.endpoints.filter((e) => e.workspaceId === workspaceId).length,
-      members: this.snapshot.memberships.filter((m) => m.workspaceId === workspaceId).length,
+      endpoints: this.snapshot.endpoints.filter(
+        (e) => e.workspaceId === workspaceId,
+      ).length,
+      members: this.snapshot.memberships.filter(
+        (m) => m.workspaceId === workspaceId,
+      ).length,
       eventsThisMonth: this.snapshot.events.filter(
-        (e) => e.workspaceId === workspaceId && e.createdAt >= startIso
+        (e) => e.workspaceId === workspaceId && e.createdAt >= startIso,
       ).length,
       deliveriesThisMonth: this.snapshot.deliveries.filter(
-        (d) => d.workspaceId === workspaceId && d.createdAt >= startIso
+        (d) => d.workspaceId === workspaceId && d.createdAt >= startIso,
       ).length,
       activeProcessing: this.snapshot.deliveries.filter(
-        (d) => d.workspaceId === workspaceId && d.status === 'processing'
+        (d) => d.workspaceId === workspaceId && d.status === "processing",
       ).length,
     };
   }
 
   // ---------------- TEST RECEIVER ----------------
 
-  async upsertTestReceiverConfig(cfg: TestReceiverConfigDoc): Promise<TestReceiverConfigDoc> {
+  async upsertTestReceiverConfig(
+    cfg: TestReceiverConfigDoc,
+  ): Promise<TestReceiverConfigDoc> {
     if (this.useMongo) {
       await Models.TestReceiverConfig.findOneAndUpdate(
         { token: cfg.token },
         { $set: cfg },
-        { upsert: true, new: true }
+        { upsert: true, new: true },
       );
       return cfg;
     }
     return this.runSerialized(async () => {
-      const existing = this.snapshot.testReceiverConfigs.find((c) => c.token === cfg.token);
+      const existing = this.snapshot.testReceiverConfigs.find(
+        (c) => c.token === cfg.token,
+      );
       if (existing) Object.assign(existing, cfg);
       else this.snapshot.testReceiverConfigs.push(cfg);
       return structuredClone(cfg);
     });
   }
 
-  async getTestReceiverConfig(token: string): Promise<TestReceiverConfigDoc | null> {
+  async getTestReceiverConfig(
+    token: string,
+  ): Promise<TestReceiverConfigDoc | null> {
     if (this.useMongo) {
       const found = await Models.TestReceiverConfig.findOne({ token }).lean();
       return found ? stripMongoFields<TestReceiverConfigDoc>(found) : null;
     }
-    const found = this.snapshot.testReceiverConfigs.find((c) => c.token === token);
+    const found = this.snapshot.testReceiverConfigs.find(
+      (c) => c.token === token,
+    );
     return found ? structuredClone(found) : null;
   }
 
   async addTestReceiverCapture(
-    capture: Omit<TestReceiverCaptureDoc, 'id'>
+    capture: Omit<TestReceiverCaptureDoc, "id">,
   ): Promise<TestReceiverCaptureDoc> {
     const doc: TestReceiverCaptureDoc = {
       ...capture,
-      id: `cap_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`,
+      id: `cap_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`,
     };
     if (this.useMongo) {
       await Models.TestReceiverCapture.create(doc);
@@ -2796,21 +3367,30 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     return this.runSerialized(async () => {
       this.snapshot.testReceiverCaptures.unshift(doc);
       if (this.snapshot.testReceiverCaptures.length > 200) {
-        this.snapshot.testReceiverCaptures = this.snapshot.testReceiverCaptures.slice(0, 200);
+        this.snapshot.testReceiverCaptures =
+          this.snapshot.testReceiverCaptures.slice(0, 200);
       }
       return structuredClone(doc);
     });
   }
 
-  async listTestReceiverCaptures(workspaceId: string, token?: string): Promise<TestReceiverCaptureDoc[]> {
+  async listTestReceiverCaptures(
+    workspaceId: string,
+    token?: string,
+  ): Promise<TestReceiverCaptureDoc[]> {
     if (this.useMongo) {
       const query: Record<string, unknown> = { workspaceId };
       if (token) query.token = token;
-      const rows = await Models.TestReceiverCapture.find(query).sort({ receivedAt: -1 }).limit(50).lean();
+      const rows = await Models.TestReceiverCapture.find(query)
+        .sort({ receivedAt: -1 })
+        .limit(50)
+        .lean();
       return rows.map((r) => stripMongoFields<TestReceiverCaptureDoc>(r));
     }
     return this.snapshot.testReceiverCaptures
-      .filter((c) => c.workspaceId === workspaceId && (!token || c.token === token))
+      .filter(
+        (c) => c.workspaceId === workspaceId && (!token || c.token === token),
+      )
       .slice(0, 50)
       .map((c) => structuredClone(c));
   }
@@ -2824,16 +3404,25 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       await Promise.all([
         Models.User.updateOne(
           { id: userId },
-          { $set: { deletionStatus: 'deleting', deletionStartedAt: now, updatedAt: now } }
+          {
+            $set: {
+              deletionStatus: "deleting",
+              deletionStartedAt: now,
+              updatedAt: now,
+            },
+          },
         ),
-        Models.RefreshToken.updateMany({ userId, revokedAt: null }, { $set: { revokedAt: now } }),
+        Models.RefreshToken.updateMany(
+          { userId, revokedAt: null },
+          { $set: { revokedAt: now } },
+        ),
       ]);
       return;
     }
     await this.runSerialized(async () => {
       const user = this.snapshot.users.find((u) => u.id === userId);
       if (user) {
-        user.deletionStatus = 'deleting';
+        user.deletionStatus = "deleting";
         user.deletionStartedAt = now;
         user.updatedAt = now;
       }
@@ -2847,46 +3436,52 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
   async findUsersPendingDeletion(): Promise<UserDoc[]> {
     if (this.useMongo) {
-      const rows = await Models.User.find({ deletionStatus: 'deleting' }).lean();
+      const rows = await Models.User.find({
+        deletionStatus: "deleting",
+      }).lean();
       return rows.map((r) => stripMongoFields<UserDoc>(r));
     }
     return this.snapshot.users
-      .filter((u) => u.deletionStatus === 'deleting')
+      .filter((u) => u.deletionStatus === "deleting")
       .map((u) => structuredClone(u));
   }
 
-  async listActiveDeliveryIdsForWorkspaces(workspaceIds: string[]): Promise<string[]> {
+  async listActiveDeliveryIdsForWorkspaces(
+    workspaceIds: string[],
+  ): Promise<string[]> {
     if (workspaceIds.length === 0) return [];
-    const activeStatuses = ['queued', 'processing', 'retrying'];
+    const activeStatuses = ["queued", "processing", "retrying"];
     if (this.useMongo) {
       const rows = await Models.Delivery.find(
         { workspaceId: { $in: workspaceIds }, status: { $in: activeStatuses } },
-        { id: 1 }
+        { id: 1 },
       ).lean();
       return rows.map((r) => String(r.id));
     }
     const wsSet = new Set(workspaceIds);
     return this.snapshot.deliveries
-      .filter((d) => wsSet.has(d.workspaceId) && activeStatuses.includes(d.status))
+      .filter(
+        (d) => wsSet.has(d.workspaceId) && activeStatuses.includes(d.status),
+      )
       .map((d) => d.id);
   }
 
   async cancelDeliveriesForWorkspaces(workspaceIds: string[]): Promise<number> {
     if (workspaceIds.length === 0) return 0;
     const now = new Date().toISOString();
-    const activeStatuses = ['queued', 'processing', 'retrying'];
+    const activeStatuses = ["queued", "processing", "retrying"];
     if (this.useMongo) {
       const res = await Models.Delivery.updateMany(
         { workspaceId: { $in: workspaceIds }, status: { $in: activeStatuses } },
         {
           $set: {
-            status: 'cancelled',
+            status: "cancelled",
             completedAt: now,
             nextAttemptAt: null,
-            lastError: 'Workspace deleted',
+            lastError: "Workspace deleted",
             updatedAt: now,
           },
-        }
+        },
       );
       return res.modifiedCount || 0;
     }
@@ -2895,10 +3490,10 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       let count = 0;
       for (const del of this.snapshot.deliveries) {
         if (wsSet.has(del.workspaceId) && activeStatuses.includes(del.status)) {
-          del.status = 'cancelled';
+          del.status = "cancelled";
           del.completedAt = now;
           del.nextAttemptAt = null;
-          del.lastError = 'Workspace deleted';
+          del.lastError = "Workspace deleted";
           del.updatedAt = now;
           count++;
         }
@@ -2907,7 +3502,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async getAccountDeletionPreflight(userId: string): Promise<AccountDeletionPreflight> {
+  async getAccountDeletionPreflight(
+    userId: string,
+  ): Promise<AccountDeletionPreflight> {
     let memberships: WorkspaceMembershipDoc[] = [];
     let ownedWorkspaces: WorkspaceDoc[] = [];
 
@@ -2916,7 +3513,9 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         Models.WorkspaceMembership.find({ userId }).lean(),
         Models.Workspace.find({ ownerId: userId }).lean(),
       ]);
-      memberships = memRows.map((m) => stripMongoFields<WorkspaceMembershipDoc>(m));
+      memberships = memRows.map((m) =>
+        stripMongoFields<WorkspaceMembershipDoc>(m),
+      );
       ownedWorkspaces = ownedRows.map((w) => stripMongoFields<WorkspaceDoc>(w));
     } else {
       memberships = this.snapshot.memberships
@@ -2941,7 +3540,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       if (!ws) continue;
       const members = await this.listWorkspaceMembers(wsId);
       const userMem = memberships.find((m) => m.workspaceId === wsId);
-      const isOwner = ws.ownerId === userId || userMem?.role === 'Owner';
+      const isOwner = ws.ownerId === userId || userMem?.role === "Owner";
 
       if (isOwner) {
         const otherMembers = members.filter((m) => m.userId !== userId);
@@ -2986,17 +3585,24 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   private sanitizeAuditMetadataForDeletedUser(
     metadata: Record<string, unknown>,
     userId: string,
-    userEmail: string
+    userEmail: string,
   ): Record<string, unknown> {
     const cleaned: Record<string, unknown> = {};
     const lowerEmail = userEmail.toLowerCase();
     for (const [k, v] of Object.entries(metadata || {})) {
       const keyLower = k.toLowerCase();
-      if (keyLower.includes('email') || keyLower === 'name' || keyLower === 'username') {
+      if (
+        keyLower.includes("email") ||
+        keyLower === "name" ||
+        keyLower === "username"
+      ) {
         continue;
       }
-      if (typeof v === 'string' && (v.toLowerCase() === lowerEmail || v === userId)) {
-        cleaned[k] = '[deleted]';
+      if (
+        typeof v === "string" &&
+        (v.toLowerCase() === lowerEmail || v === userId)
+      ) {
+        cleaned[k] = "[deleted]";
         continue;
       }
       cleaned[k] = v;
@@ -3011,7 +3617,8 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     sharedMemberWorkspaceIds: string[];
     hooks?: AccountDeletionExecutionHooks;
   }): Promise<void> {
-    const { userId, soloWorkspaceIds, sharedMemberWorkspaceIds, hooks } = params;
+    const { userId, soloWorkspaceIds, sharedMemberWorkspaceIds, hooks } =
+      params;
     const normEmail = params.userEmail.toLowerCase().trim();
     const soloWsSet = new Set(soloWorkspaceIds);
     const sharedWsSet = new Set(sharedMemberWorkspaceIds);
@@ -3023,11 +3630,18 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       const runMongoSteps = async (session: mongoose.ClientSession | null) => {
         const opt = session ? { session } : undefined;
 
-        if (hooks?.onBeforeStep) await hooks.onBeforeStep('revoke_auth_and_tokens');
+        if (hooks?.onBeforeStep)
+          await hooks.onBeforeStep("revoke_auth_and_tokens");
         await Models.User.updateOne(
           { id: userId },
-          { $set: { deletionStatus: 'deleting', deletionStartedAt: now, updatedAt: now } },
-          opt
+          {
+            $set: {
+              deletionStatus: "deleting",
+              deletionStartedAt: now,
+              updatedAt: now,
+            },
+          },
+          opt,
         );
         await Promise.all([
           Models.RefreshToken.deleteMany({ userId }, opt),
@@ -3036,26 +3650,54 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
           Models.PendingRegistration.deleteMany({ email: normEmail }, opt),
         ]);
 
-        if (hooks?.onBeforeStep) await hooks.onBeforeStep('purge_solo_workspace_delivery_pipeline');
+        if (hooks?.onBeforeStep)
+          await hooks.onBeforeStep("purge_solo_workspace_delivery_pipeline");
         if (soloWorkspaceIds.length > 0) {
           await Promise.all([
-            Models.OutboxRecord.deleteMany({ workspaceId: { $in: soloWorkspaceIds } }, opt),
-            Models.DeliveryAttempt.deleteMany({ workspaceId: { $in: soloWorkspaceIds } }, opt),
-            Models.Delivery.deleteMany({ workspaceId: { $in: soloWorkspaceIds } }, opt),
-            Models.Event.deleteMany({ workspaceId: { $in: soloWorkspaceIds } }, opt),
-            Models.Endpoint.deleteMany({ workspaceId: { $in: soloWorkspaceIds } }, opt),
-            Models.TestReceiverCapture.deleteMany({ workspaceId: { $in: soloWorkspaceIds } }, opt),
-            Models.TestReceiverConfig.deleteMany({ workspaceId: { $in: soloWorkspaceIds } }, opt),
+            Models.OutboxRecord.deleteMany(
+              { workspaceId: { $in: soloWorkspaceIds } },
+              opt,
+            ),
+            Models.DeliveryAttempt.deleteMany(
+              { workspaceId: { $in: soloWorkspaceIds } },
+              opt,
+            ),
+            Models.Delivery.deleteMany(
+              { workspaceId: { $in: soloWorkspaceIds } },
+              opt,
+            ),
+            Models.Event.deleteMany(
+              { workspaceId: { $in: soloWorkspaceIds } },
+              opt,
+            ),
+            Models.Endpoint.deleteMany(
+              { workspaceId: { $in: soloWorkspaceIds } },
+              opt,
+            ),
+            Models.TestReceiverCapture.deleteMany(
+              { workspaceId: { $in: soloWorkspaceIds } },
+              opt,
+            ),
+            Models.TestReceiverConfig.deleteMany(
+              { workspaceId: { $in: soloWorkspaceIds } },
+              opt,
+            ),
           ]);
         }
 
-        if (hooks?.onBeforeStep) await hooks.onBeforeStep('purge_keys_invitations_memberships');
+        if (hooks?.onBeforeStep)
+          await hooks.onBeforeStep("purge_keys_invitations_memberships");
         await Promise.all([
           Models.ApiKey.deleteMany(
             soloWorkspaceIds.length > 0
-              ? { $or: [{ workspaceId: { $in: soloWorkspaceIds } }, { createdByUserId: userId }] }
+              ? {
+                  $or: [
+                    { workspaceId: { $in: soloWorkspaceIds } },
+                    { createdByUserId: userId },
+                  ],
+                }
               : { createdByUserId: userId },
-            opt
+            opt,
           ),
           Models.WorkspaceInvitation.deleteMany(
             soloWorkspaceIds.length > 0
@@ -3067,19 +3709,25 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
                   ],
                 }
               : { $or: [{ email: normEmail }, { invitedByUserId: userId }] },
-            opt
+            opt,
           ),
           Models.WorkspaceMembership.deleteMany(
             soloWorkspaceIds.length > 0
-              ? { $or: [{ workspaceId: { $in: soloWorkspaceIds } }, { userId }] }
+              ? {
+                  $or: [{ workspaceId: { $in: soloWorkspaceIds } }, { userId }],
+                }
               : { userId },
-            opt
+            opt,
           ),
         ]);
 
-        if (hooks?.onBeforeStep) await hooks.onBeforeStep('sanitize_and_purge_audit_logs');
+        if (hooks?.onBeforeStep)
+          await hooks.onBeforeStep("sanitize_and_purge_audit_logs");
         if (soloWorkspaceIds.length > 0) {
-          await Models.AuditLog.deleteMany({ workspaceId: { $in: soloWorkspaceIds } }, opt);
+          await Models.AuditLog.deleteMany(
+            { workspaceId: { $in: soloWorkspaceIds } },
+            opt,
+          );
         }
         if (sharedMemberWorkspaceIds.length > 0) {
           const sharedActorLogsQuery = Models.AuditLog.find({
@@ -3092,25 +3740,29 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
             const sanitizedMeta = this.sanitizeAuditMetadataForDeletedUser(
               (logRow.metadata as Record<string, unknown>) || {},
               userId,
-              normEmail
+              normEmail,
             );
             await Models.AuditLog.updateOne(
               { id: logRow.id },
               {
                 $set: {
-                  actorId: 'deleted_user',
-                  actorLabel: '[deleted user]',
+                  actorId: "deleted_user",
+                  actorLabel: "[deleted user]",
                   metadata: sanitizedMeta,
                 },
               },
-              opt
+              opt,
             );
           }
         }
 
-        if (hooks?.onBeforeStep) await hooks.onBeforeStep('delete_solo_workspaces_and_user');
+        if (hooks?.onBeforeStep)
+          await hooks.onBeforeStep("delete_solo_workspaces_and_user");
         if (soloWorkspaceIds.length > 0) {
-          await Models.Workspace.deleteMany({ id: { $in: soloWorkspaceIds } }, opt);
+          await Models.Workspace.deleteMany(
+            { id: { $in: soloWorkspaceIds } },
+            opt,
+          );
         }
         await Models.User.deleteOne({ id: userId }, opt);
       };
@@ -3134,65 +3786,81 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     const executeLocalStep1 = () => {
       const user = this.snapshot.users.find((u) => u.id === userId);
       if (user) {
-        user.deletionStatus = 'deleting';
+        user.deletionStatus = "deleting";
         user.deletionStartedAt = now;
         user.updatedAt = now;
       }
-      this.snapshot.refreshTokens = this.snapshot.refreshTokens.filter((t) => t.userId !== userId);
-      this.snapshot.emailVerificationTokens = this.snapshot.emailVerificationTokens.filter(
-        (t) => t.userId !== userId
+      this.snapshot.refreshTokens = this.snapshot.refreshTokens.filter(
+        (t) => t.userId !== userId,
       );
-      this.snapshot.passwordResetTokens = this.snapshot.passwordResetTokens.filter(
-        (t) => t.userId !== userId
-      );
-      this.snapshot.pendingRegistrations = this.snapshot.pendingRegistrations.filter(
-        (p) => p.email !== normEmail
-      );
+      this.snapshot.emailVerificationTokens =
+        this.snapshot.emailVerificationTokens.filter(
+          (t) => t.userId !== userId,
+        );
+      this.snapshot.passwordResetTokens =
+        this.snapshot.passwordResetTokens.filter((t) => t.userId !== userId);
+      this.snapshot.pendingRegistrations =
+        this.snapshot.pendingRegistrations.filter((p) => p.email !== normEmail);
     };
 
     const executeLocalStep2 = () => {
       if (soloWsSet.size === 0) return;
-      this.snapshot.outboxRecords = this.snapshot.outboxRecords.filter((o) => !soloWsSet.has(o.workspaceId));
+      this.snapshot.outboxRecords = this.snapshot.outboxRecords.filter(
+        (o) => !soloWsSet.has(o.workspaceId),
+      );
       this.snapshot.deliveryAttempts = this.snapshot.deliveryAttempts.filter(
-        (a) => !soloWsSet.has(a.workspaceId)
+        (a) => !soloWsSet.has(a.workspaceId),
       );
-      this.snapshot.deliveries = this.snapshot.deliveries.filter((d) => !soloWsSet.has(d.workspaceId));
-      this.snapshot.events = this.snapshot.events.filter((e) => !soloWsSet.has(e.workspaceId));
-      this.snapshot.endpoints = this.snapshot.endpoints.filter((e) => !soloWsSet.has(e.workspaceId));
-      this.snapshot.testReceiverCaptures = this.snapshot.testReceiverCaptures.filter(
-        (c) => !soloWsSet.has(c.workspaceId)
+      this.snapshot.deliveries = this.snapshot.deliveries.filter(
+        (d) => !soloWsSet.has(d.workspaceId),
       );
-      this.snapshot.testReceiverConfigs = this.snapshot.testReceiverConfigs.filter(
-        (c) => !soloWsSet.has(c.workspaceId)
+      this.snapshot.events = this.snapshot.events.filter(
+        (e) => !soloWsSet.has(e.workspaceId),
       );
+      this.snapshot.endpoints = this.snapshot.endpoints.filter(
+        (e) => !soloWsSet.has(e.workspaceId),
+      );
+      this.snapshot.testReceiverCaptures =
+        this.snapshot.testReceiverCaptures.filter(
+          (c) => !soloWsSet.has(c.workspaceId),
+        );
+      this.snapshot.testReceiverConfigs =
+        this.snapshot.testReceiverConfigs.filter(
+          (c) => !soloWsSet.has(c.workspaceId),
+        );
     };
 
     const executeLocalStep3 = () => {
       this.snapshot.apiKeys = this.snapshot.apiKeys.filter(
-        (k) => !soloWsSet.has(k.workspaceId) && k.createdByUserId !== userId
+        (k) => !soloWsSet.has(k.workspaceId) && k.createdByUserId !== userId,
       );
       this.snapshot.invitations = this.snapshot.invitations.filter(
         (i) =>
           !soloWsSet.has(i.workspaceId) &&
           i.email.toLowerCase() !== normEmail &&
-          i.invitedByUserId !== userId
+          i.invitedByUserId !== userId,
       );
       this.snapshot.memberships = this.snapshot.memberships.filter(
-        (m) => !soloWsSet.has(m.workspaceId) && m.userId !== userId
+        (m) => !soloWsSet.has(m.workspaceId) && m.userId !== userId,
       );
     };
 
     const executeLocalStep4 = () => {
-      this.snapshot.auditLogs = this.snapshot.auditLogs.filter((l) => !soloWsSet.has(l.workspaceId));
+      this.snapshot.auditLogs = this.snapshot.auditLogs.filter(
+        (l) => !soloWsSet.has(l.workspaceId),
+      );
       if (sharedWsSet.size > 0) {
         for (const logEntry of this.snapshot.auditLogs) {
-          if (sharedWsSet.has(logEntry.workspaceId) && logEntry.actorId === userId) {
-            logEntry.actorId = 'deleted_user';
-            logEntry.actorLabel = '[deleted user]';
+          if (
+            sharedWsSet.has(logEntry.workspaceId) &&
+            logEntry.actorId === userId
+          ) {
+            logEntry.actorId = "deleted_user";
+            logEntry.actorLabel = "[deleted user]";
             logEntry.metadata = this.sanitizeAuditMetadataForDeletedUser(
               logEntry.metadata || {},
               userId,
-              normEmail
+              normEmail,
             );
           }
         }
@@ -3200,24 +3868,26 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     };
 
     const executeLocalStep5 = () => {
-      this.snapshot.workspaces = this.snapshot.workspaces.filter((w) => !soloWsSet.has(w.id));
+      this.snapshot.workspaces = this.snapshot.workspaces.filter(
+        (w) => !soloWsSet.has(w.id),
+      );
       this.snapshot.users = this.snapshot.users.filter((u) => u.id !== userId);
     };
 
     if (hooks?.onBeforeStep) {
-      await hooks.onBeforeStep('revoke_auth_and_tokens');
+      await hooks.onBeforeStep("revoke_auth_and_tokens");
       await this.runSerialized(async () => executeLocalStep1());
 
-      await hooks.onBeforeStep('purge_solo_workspace_delivery_pipeline');
+      await hooks.onBeforeStep("purge_solo_workspace_delivery_pipeline");
       await this.runSerialized(async () => executeLocalStep2());
 
-      await hooks.onBeforeStep('purge_keys_invitations_memberships');
+      await hooks.onBeforeStep("purge_keys_invitations_memberships");
       await this.runSerialized(async () => executeLocalStep3());
 
-      await hooks.onBeforeStep('sanitize_and_purge_audit_logs');
+      await hooks.onBeforeStep("sanitize_and_purge_audit_logs");
       await this.runSerialized(async () => executeLocalStep4());
 
-      await hooks.onBeforeStep('delete_solo_workspaces_and_user');
+      await hooks.onBeforeStep("delete_solo_workspaces_and_user");
       await this.runSerialized(async () => executeLocalStep5());
       return;
     }
@@ -3234,7 +3904,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   async inspectUserDataPresenceForTesting(
     userId: string,
     userEmail: string,
-    soloWorkspaceIds: string[]
+    soloWorkspaceIds: string[],
   ): Promise<UserDataPresenceReport> {
     const normEmail = userEmail.toLowerCase().trim();
     const soloWsSet = new Set(soloWorkspaceIds);
@@ -3266,13 +3936,18 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
         Models.PasswordResetToken.countDocuments({ userId }),
         Models.ApiKey.countDocuments(
           soloWorkspaceIds.length > 0
-            ? { $or: [{ workspaceId: { $in: soloWorkspaceIds } }, { createdByUserId: userId }] }
-            : { createdByUserId: userId }
+            ? {
+                $or: [
+                  { workspaceId: { $in: soloWorkspaceIds } },
+                  { createdByUserId: userId },
+                ],
+              }
+            : { createdByUserId: userId },
         ),
         Models.WorkspaceMembership.countDocuments(
           soloWorkspaceIds.length > 0
             ? { $or: [{ workspaceId: { $in: soloWorkspaceIds } }, { userId }] }
-            : { userId }
+            : { userId },
         ),
         Models.WorkspaceInvitation.countDocuments(
           soloWorkspaceIds.length > 0
@@ -3283,24 +3958,50 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
                   { invitedByUserId: userId },
                 ],
               }
-            : { $or: [{ email: normEmail }, { invitedByUserId: userId }] }
+            : { $or: [{ email: normEmail }, { invitedByUserId: userId }] },
         ),
-        soloWorkspaceIds.length > 0 ? Models.Workspace.countDocuments({ id: { $in: soloWorkspaceIds } }) : 0,
-        soloWorkspaceIds.length > 0 ? Models.Endpoint.countDocuments({ workspaceId: { $in: soloWorkspaceIds } }) : 0,
-        soloWorkspaceIds.length > 0 ? Models.Event.countDocuments({ workspaceId: { $in: soloWorkspaceIds } }) : 0,
-        soloWorkspaceIds.length > 0 ? Models.Delivery.countDocuments({ workspaceId: { $in: soloWorkspaceIds } }) : 0,
         soloWorkspaceIds.length > 0
-          ? Models.DeliveryAttempt.countDocuments({ workspaceId: { $in: soloWorkspaceIds } })
+          ? Models.Workspace.countDocuments({ id: { $in: soloWorkspaceIds } })
           : 0,
         soloWorkspaceIds.length > 0
-          ? Models.OutboxRecord.countDocuments({ workspaceId: { $in: soloWorkspaceIds } })
-          : 0,
-        soloWorkspaceIds.length > 0 ? Models.AuditLog.countDocuments({ workspaceId: { $in: soloWorkspaceIds } }) : 0,
-        soloWorkspaceIds.length > 0
-          ? Models.TestReceiverConfig.countDocuments({ workspaceId: { $in: soloWorkspaceIds } })
+          ? Models.Endpoint.countDocuments({
+              workspaceId: { $in: soloWorkspaceIds },
+            })
           : 0,
         soloWorkspaceIds.length > 0
-          ? Models.TestReceiverCapture.countDocuments({ workspaceId: { $in: soloWorkspaceIds } })
+          ? Models.Event.countDocuments({
+              workspaceId: { $in: soloWorkspaceIds },
+            })
+          : 0,
+        soloWorkspaceIds.length > 0
+          ? Models.Delivery.countDocuments({
+              workspaceId: { $in: soloWorkspaceIds },
+            })
+          : 0,
+        soloWorkspaceIds.length > 0
+          ? Models.DeliveryAttempt.countDocuments({
+              workspaceId: { $in: soloWorkspaceIds },
+            })
+          : 0,
+        soloWorkspaceIds.length > 0
+          ? Models.OutboxRecord.countDocuments({
+              workspaceId: { $in: soloWorkspaceIds },
+            })
+          : 0,
+        soloWorkspaceIds.length > 0
+          ? Models.AuditLog.countDocuments({
+              workspaceId: { $in: soloWorkspaceIds },
+            })
+          : 0,
+        soloWorkspaceIds.length > 0
+          ? Models.TestReceiverConfig.countDocuments({
+              workspaceId: { $in: soloWorkspaceIds },
+            })
+          : 0,
+        soloWorkspaceIds.length > 0
+          ? Models.TestReceiverCapture.countDocuments({
+              workspaceId: { $in: soloWorkspaceIds },
+            })
           : 0,
       ]);
 
@@ -3327,31 +4028,57 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
 
     return {
       users: this.snapshot.users.filter((u) => u.id === userId).length,
-      pendingRegistrations: this.snapshot.pendingRegistrations.filter((p) => p.email === normEmail).length,
-      refreshTokens: this.snapshot.refreshTokens.filter((t) => t.userId === userId).length,
-      emailVerificationTokens: this.snapshot.emailVerificationTokens.filter((t) => t.userId === userId).length,
-      passwordResetTokens: this.snapshot.passwordResetTokens.filter((t) => t.userId === userId).length,
+      pendingRegistrations: this.snapshot.pendingRegistrations.filter(
+        (p) => p.email === normEmail,
+      ).length,
+      refreshTokens: this.snapshot.refreshTokens.filter(
+        (t) => t.userId === userId,
+      ).length,
+      emailVerificationTokens: this.snapshot.emailVerificationTokens.filter(
+        (t) => t.userId === userId,
+      ).length,
+      passwordResetTokens: this.snapshot.passwordResetTokens.filter(
+        (t) => t.userId === userId,
+      ).length,
       apiKeysByUserOrSolo: this.snapshot.apiKeys.filter(
-        (k) => soloWsSet.has(k.workspaceId) || k.createdByUserId === userId
+        (k) => soloWsSet.has(k.workspaceId) || k.createdByUserId === userId,
       ).length,
       membershipsByUserOrSolo: this.snapshot.memberships.filter(
-        (m) => soloWsSet.has(m.workspaceId) || m.userId === userId
+        (m) => soloWsSet.has(m.workspaceId) || m.userId === userId,
       ).length,
       invitationsByUserEmailOrSolo: this.snapshot.invitations.filter(
         (i) =>
           soloWsSet.has(i.workspaceId) ||
           i.email.toLowerCase() === normEmail ||
-          i.invitedByUserId === userId
+          i.invitedByUserId === userId,
       ).length,
-      soloWorkspaces: this.snapshot.workspaces.filter((w) => soloWsSet.has(w.id)).length,
-      endpointsInSolo: this.snapshot.endpoints.filter((e) => soloWsSet.has(e.workspaceId)).length,
-      eventsInSolo: this.snapshot.events.filter((e) => soloWsSet.has(e.workspaceId)).length,
-      deliveriesInSolo: this.snapshot.deliveries.filter((d) => soloWsSet.has(d.workspaceId)).length,
-      deliveryAttemptsInSolo: this.snapshot.deliveryAttempts.filter((a) => soloWsSet.has(a.workspaceId)).length,
-      outboxInSolo: this.snapshot.outboxRecords.filter((o) => soloWsSet.has(o.workspaceId)).length,
-      auditLogsInSolo: this.snapshot.auditLogs.filter((l) => soloWsSet.has(l.workspaceId)).length,
-      testReceiverConfigsInSolo: this.snapshot.testReceiverConfigs.filter((c) => soloWsSet.has(c.workspaceId)).length,
-      testReceiverCapturesInSolo: this.snapshot.testReceiverCaptures.filter((c) => soloWsSet.has(c.workspaceId)).length,
+      soloWorkspaces: this.snapshot.workspaces.filter((w) =>
+        soloWsSet.has(w.id),
+      ).length,
+      endpointsInSolo: this.snapshot.endpoints.filter((e) =>
+        soloWsSet.has(e.workspaceId),
+      ).length,
+      eventsInSolo: this.snapshot.events.filter((e) =>
+        soloWsSet.has(e.workspaceId),
+      ).length,
+      deliveriesInSolo: this.snapshot.deliveries.filter((d) =>
+        soloWsSet.has(d.workspaceId),
+      ).length,
+      deliveryAttemptsInSolo: this.snapshot.deliveryAttempts.filter((a) =>
+        soloWsSet.has(a.workspaceId),
+      ).length,
+      outboxInSolo: this.snapshot.outboxRecords.filter((o) =>
+        soloWsSet.has(o.workspaceId),
+      ).length,
+      auditLogsInSolo: this.snapshot.auditLogs.filter((l) =>
+        soloWsSet.has(l.workspaceId),
+      ).length,
+      testReceiverConfigsInSolo: this.snapshot.testReceiverConfigs.filter((c) =>
+        soloWsSet.has(c.workspaceId),
+      ).length,
+      testReceiverCapturesInSolo: this.snapshot.testReceiverCaptures.filter(
+        (c) => soloWsSet.has(c.workspaceId),
+      ).length,
     };
   }
 }
