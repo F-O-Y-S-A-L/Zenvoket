@@ -8,6 +8,9 @@ export default defineNuxtConfig({
       apiBase: process.env.NUXT_PUBLIC_API_BASE || '/api/v1',
     },
   },
+  tailwindcss: {
+  cssPath: '~/assets/css/tailwind.css',
+},
   app: {
     head: {
       title: 'zenvoket — Webhook Infrastructure Platform',
