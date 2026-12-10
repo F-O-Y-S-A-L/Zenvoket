@@ -2,9 +2,9 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "services": {
     "dashboard": {
-      "root": "apps/dashboard-nuxt",
-      "framework": "nuxtjs",
-      "installCommand": "cd ../.. && npm install",
+      "root": ".",
+      "framework": "vite",
+      "installCommand": "npm install",
       "buildCommand": "npm run build"
     },
     "api": {
