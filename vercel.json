@@ -8,10 +8,10 @@
       "buildCommand": "npm run build"
     },
     "api": {
-      "root": "apps/api",
-      "installCommand": "cd ../.. && npm install",
-      "buildCommand": "cd ../.. && npm run build:packages && npm --workspace=@zenvoket/api run build",
-      "entrypoint": "api/index.ts"
+      "root": ".",
+      "installCommand": "npm install",
+      "buildCommand": "npm run build:packages && npm --workspace=@zenvoket/api run build",
+      "entrypoint": "apps/api/api/index.ts"
     }
   },
   "rewrites": [
