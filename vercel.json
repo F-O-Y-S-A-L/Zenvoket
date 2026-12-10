@@ -1,0 +1,31 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "dashboard": {
+      "root": "apps/dashboard-nuxt",
+      "framework": "nuxtjs",
+      "installCommand": "cd ../.. && npm install",
+      "buildCommand": "npm run build"
+    },
+    "api": {
+      "root": "apps/api",
+      "installCommand": "cd ../.. && npm install",
+      "buildCommand": "cd ../.. && npm run build:packages && npm --workspace=@zenvoket/api run build",
+      "entrypoint": "api/index.ts"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "api"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "dashboard"
+      }
+    }
+  ]
+}
