@@ -49,7 +49,8 @@ services:
       dockerfile: infrastructure/docker/Dockerfile.api
     command: ["node", "scripts/dist/migrate.js"]
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       NODE_ENV: production
       MONGODB_URI: mongodb://mongodb:27017/zenvoket?replicaSet=rs0
@@ -65,7 +66,8 @@ services:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.api
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       NODE_ENV: production
       PORT: 4000
@@ -99,7 +101,8 @@ services:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.outbox
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       NODE_ENV: production
       PROCESS_ROLE: outbox
@@ -131,7 +134,8 @@ services:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.worker
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       NODE_ENV: production
       PROCESS_ROLE: worker
