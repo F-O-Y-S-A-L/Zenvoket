@@ -8,7 +8,7 @@
     </div>
 
     <form @submit.prevent="createKey" class="rounded-xl border border-slate-800 bg-[#131C2E] p-4 flex flex-wrap gap-3 items-end">
-      <div class="flex-1 min-w-[220px]">
+      <div class="flex-1 min-w-55">
         <label class="block text-xs text-slate-400 mb-1">Key Name</label>
         <input v-model="name" type="text" required placeholder="Backend Service Key" class="w-full rounded-lg border border-slate-700 bg-[#0B1120] px-3 py-2 text-xs text-white" />
       </div>
