@@ -9,8 +9,8 @@
     "api": {
       "root": ".",
       "installCommand": "npm install",
-      "buildCommand": "npm run build:packages && npm --workspace=@zenvoket/api run build",
-      "entrypoint": "apps/api/api/index.ts"
+      "buildCommand": "npm run build:packages && npm --workspace=@zenvoket/api run build && npm run build:api:vercel",
+      "entrypoint": "apps/api/api/index.mjs"
     }
   },
   "rewrites": [
