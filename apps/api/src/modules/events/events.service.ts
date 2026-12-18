@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { ApiDomainError, NotFoundError } from '../../common/errors.js';
+import { NotFoundError } from '../../common/errors.js';
+import { RealtimeBusService } from '../../common/realtime-bus.service.js';
 import { AppConfigService } from '../../config/app-config.service.js';
 import { DatabaseService } from '../../infrastructure/database/database.service.js';
 import { DeliveryEngineService } from '../../infrastructure/queues/delivery-engine.service.js';
@@ -10,26 +11,13 @@ export class EventsService {
   constructor(
     @Inject(AppConfigService) private readonly config: AppConfigService,
     @Inject(DatabaseService) private readonly db: DatabaseService,
-    @Inject(DeliveryEngineService) private readonly deliveryEngine: DeliveryEngineService
+    @Inject(DeliveryEngineService) private readonly deliveryEngine: DeliveryEngineService,
+    @Inject(RealtimeBusService) private readonly realtimeBus: RealtimeBusService
   ) {}
 
   async ingestEvent(workspaceId: string, dto: IngestEventDto, idempotencyKey: string | null) {
     const rawJson = JSON.stringify(dto.data);
     const payloadSizeBytes = Buffer.byteLength(rawJson, 'utf8');
-    const ws = await this.db.getWorkspaceById(workspaceId);
-    if (ws) {
-      if (payloadSizeBytes > ws.quotas.maxPayloadBytes) {
-        throw new ApiDomainError(
-          413,
-          'PayloadTooLarge',
-          `Payload size ${payloadSizeBytes} exceeds workspace limit ${ws.quotas.maxPayloadBytes}`
-        );
-      }
-      const usage = await this.db.getWorkspaceUsageThisMonth(workspaceId);
-      if (usage.eventsThisMonth >= ws.quotas.maxEventsPerMonth) {
-        throw new ApiDomainError(429, 'QuotaExceeded', 'Monthly workspace event quota exceeded');
-      }
-    }
 
     const result = await this.db.ingestEventAtomic({
       workspaceId,
@@ -40,6 +28,25 @@ export class EventsService {
       payloadSizeBytes,
       maxAttempts: this.config.maxAttempts,
     });
+
+    if (!result.deduplicated) {
+      const now = new Date().toISOString();
+      this.realtimeBus.publish({
+        kind: 'event.created',
+        workspaceId,
+        event: result.event,
+        deliveries: result.deliveries,
+        timestamp: now,
+      });
+      for (const delivery of result.deliveries) {
+        this.realtimeBus.publish({
+          kind: 'delivery.updated',
+          workspaceId,
+          delivery,
+          timestamp: now,
+        });
+      }
+    }
 
     if (!result.deduplicated && result.outboxCount > 0) {
       this.deliveryEngine.triggerOutboxSoon();

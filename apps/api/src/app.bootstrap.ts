@@ -15,31 +15,19 @@ import { AccountDeletionService } from './modules/auth/account-deletion.service.
 import { OAuthService } from './modules/oauth/oauth.service.js';
 
 function isCorsOriginAllowed(origin: string, allowedOrigins: string[]): boolean {
-  if (allowedOrigins.includes('*')) return true;
-  const cleanOrigin = origin.replace(/\/+$/, '');
-  if (allowedOrigins.includes(cleanOrigin)) return true;
+  const cleanOrigin = origin.trim().replace(/\/+$/, '');
+  if (!cleanOrigin || cleanOrigin === '*' || cleanOrigin.includes('*')) {
+    return false;
+  }
   try {
     const parsedOrigin = new URL(cleanOrigin);
-    for (const pattern of allowedOrigins) {
-      if (pattern.includes('*')) {
-        const regexPattern = pattern
-          .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
-          .replace(/\*/g, '[^.]+');
-        if (new RegExp(`^${regexPattern}$`).test(cleanOrigin)) {
-          return true;
-        }
-      } else if (
-        parsedOrigin.protocol === 'https:' &&
-        (parsedOrigin.hostname.endsWith('.vercel.app') || parsedOrigin.hostname.endsWith('.run.app')) &&
-        pattern === cleanOrigin
-      ) {
-        return true;
-      }
+    if (parsedOrigin.protocol !== 'http:' && parsedOrigin.protocol !== 'https:') {
+      return false;
     }
+    return allowedOrigins.includes(parsedOrigin.origin);
   } catch {
     return false;
   }
-  return false;
 }
 
 export function configureNestApp(app: INestApplication): {
@@ -91,7 +79,7 @@ export function configureNestApp(app: INestApplication): {
   if (config.enableSwagger) {
     try {
       const swaggerConfig = new DocumentBuilder()
-        .setTitle('zenvoket API')
+        .setTitle('Zenvoket API')
         .setDescription('Multi-tenant Webhook Relay & Delivery Platform')
         .setVersion('1.0')
         .addBearerAuth()
@@ -152,6 +140,33 @@ export async function createNestTestingApp(): Promise<NestTestingHandle> {
     deliveryEngine,
     oauthService,
     accountDeletionService,
+    close: async () => {
+      await app.close();
+    },
+  };
+}
+
+export interface NestRoleContextHandle {
+  config: AppConfigService;
+  db: DatabaseService;
+  rateLimiter: RateLimiterService;
+  deliveryEngine: DeliveryEngineService;
+  realtimeBus: import('./common/realtime-bus.service.js').RealtimeBusService;
+  close: () => Promise<void>;
+}
+
+export async function createNestRoleContext(): Promise<NestRoleContextHandle> {
+  const app = await NestFactory.createApplicationContext(AppModule, {
+    logger: ['error', 'warn'],
+  });
+  await app.init();
+  const { RealtimeBusService } = await import('./common/realtime-bus.service.js');
+  return {
+    config: app.get(AppConfigService),
+    db: app.get(DatabaseService),
+    rateLimiter: app.get(RateLimiterService),
+    deliveryEngine: app.get(DeliveryEngineService),
+    realtimeBus: app.get(RealtimeBusService),
     close: async () => {
       await app.close();
     },

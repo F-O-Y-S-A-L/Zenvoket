@@ -1,40 +1,94 @@
 services:
-
-  redis:
-    image: redis:7.4-alpine
-    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1"]
+  mongodb:
+    image: mongo:7.0
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
     volumes:
-      - redis_data:/data
+      - mongodb_data:/data/db
     networks:
       - zenvoket_internal
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
       interval: 10s
       timeout: 5s
       retries: 10
     restart: unless-stopped
 
+  mongo-init:
+    image: mongo:7.0
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - zenvoket_internal
+    entrypoint:
+      - bash
+      - -c
+      - |
+        set -euo pipefail
+        mongosh --host mongodb:27017 --quiet --eval "
+          try {
+            rs.status();
+          } catch (e) {
+            rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'mongodb:27017' }] });
+          }
+        "
+        for i in $(seq 1 30); do
+          if mongosh --host mongodb:27017 --quiet --eval "quit(db.hello().isWritablePrimary ? 0 : 1)"; then
+            echo "MongoDB rs0 PRIMARY is ready"
+            exit 0
+          fi
+          sleep 1
+        done
+        echo "MongoDB rs0 failed to reach PRIMARY state"
+        exit 1
+    restart: "no"
+
+  migrate:
+    build:
+      context: .
+      dockerfile: infrastructure/docker/Dockerfile.api
+    command: ["node", "scripts/dist/migrate.js"]
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      MONGODB_URI: mongodb://mongodb:27017/zenvoket?replicaSet=rs0
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+    networks:
+      - zenvoket_internal
+    restart: "no"
+
   api:
     build:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.api
-    dns:
-      - 8.8.8.8
-      - 1.1.1.1
     env_file:
       - .env
     environment:
+      NODE_ENV: production
       PORT: 4000
       TRUST_PROXY: "1"
-      REDIS_URL: redis://redis:6379
+      SERVE_FRONTEND: "false"
+      PROCESS_ROLE: api
+      ENABLE_HTTP: "true"
+      ENABLE_WORKER: "false"
+      ENABLE_OUTBOX: "false"
+      MONGODB_URI: mongodb://mongodb:27017/zenvoket?replicaSet=rs0
     depends_on:
-      redis:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     networks:
       - zenvoket_internal
-      - zenvoket_egress
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:4000/api/v1/health"]
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4000/api/v1/health/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -44,23 +98,29 @@ services:
     build:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.outbox
-    dns:
-      - 8.8.8.8
-      - 1.1.1.1
     env_file:
       - .env
     environment:
-      REDIS_URL: redis://redis:6379
-      MONGODB_URI: ${MONGODB_URI}
-      MONGODB_DB_NAME: ${MONGODB_DB_NAME:-zenvoket}
+      NODE_ENV: production
+      PROCESS_ROLE: outbox
+      ENABLE_HTTP: "false"
+      ENABLE_WORKER: "false"
+      ENABLE_OUTBOX: "true"
+      OUTBOX_HEALTH_PORT: 4002
+      MONGODB_URI: mongodb://mongodb:27017/zenvoket?replicaSet=rs0
     depends_on:
-      redis:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     networks:
       - zenvoket_internal
-      - zenvoket_egress
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:4002/"]
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4002/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -70,23 +130,30 @@ services:
     build:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.worker
-    dns:
-      - 8.8.8.8
-      - 1.1.1.1
     env_file:
       - .env
     environment:
-      REDIS_URL: redis://redis:6379
-      MONGODB_URI: ${MONGODB_URI}
-      MONGODB_DB_NAME: ${MONGODB_DB_NAME:-zenvoket}
+      NODE_ENV: production
+      PROCESS_ROLE: worker
+      ENABLE_HTTP: "false"
+      ENABLE_WORKER: "true"
+      ENABLE_OUTBOX: "false"
+      WORKER_HEALTH_PORT: 4001
+      MONGODB_URI: mongodb://mongodb:27017/zenvoket?replicaSet=rs0
     depends_on:
-      redis:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     networks:
       - zenvoket_internal
       - zenvoket_egress
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:4001/"]
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4001/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
       interval: 15s
       timeout: 5s
       retries: 5
@@ -96,16 +163,18 @@ services:
     build:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.dashboard
-    dns:
-      - 8.8.8.8
-      - 1.1.1.1
-    environment:
-      NUXT_PUBLIC_API_BASE: /api/v1
+      args:
+        VITE_API_BASE: /api/v1
     depends_on:
       api:
         condition: service_healthy
     networks:
       - zenvoket_internal
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
     restart: unless-stopped
 
   nginx:
@@ -116,15 +185,17 @@ services:
     volumes:
       - ./infrastructure/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     depends_on:
-      - api
-      - dashboard
+      api:
+        condition: service_healthy
+      dashboard:
+        condition: service_healthy
     networks:
       - zenvoket_internal
       - zenvoket_ingress
     restart: unless-stopped
 
 volumes:
-  redis_data:
+  mongodb_data:
 
 networks:
   zenvoket_internal:

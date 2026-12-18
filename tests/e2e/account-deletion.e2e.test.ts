@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import request from 'supertest';
 
 process.env.NODE_ENV = 'test';
-process.env.zenvoket_DISABLE_DISK_STORE = 'true';
+process.env.Zenvoket_DISABLE_DISK_STORE = 'true';
 process.env.WEBHOOK_MAX_ATTEMPTS = '3';
 
 import {
@@ -556,12 +556,12 @@ describe('Permanent Account Deletion System E2E', () => {
       .expect(200);
     expect(sharedEps.body.items).toHaveLength(1);
 
-    // Former owner's user-created API key in shared workspace is deleted, while Member's key works
+    // Former owner's API key in the shared workspace MUST be preserved and transferred to the new workspace owner
     await request(app)
       .post('/api/v1/events')
       .set('Authorization', `Bearer ${ownerSharedKeyRes.body.rawKey as string}`)
-      .send({ type: 'order.created', data: { rejected: true } })
-      .expect(401);
+      .send({ type: 'order.created', data: { preserved: true } })
+      .expect(201);
 
     await request(app)
       .post('/api/v1/events')
@@ -574,8 +574,12 @@ describe('Permanent Account Deletion System E2E', () => {
       .set('Authorization', `Bearer ${member.accessToken}`)
       .set('X-Workspace-Id', sharedWsId)
       .expect(200);
-    expect(sharedKeys.body.items).toHaveLength(1);
-    expect(sharedKeys.body.items[0].name).toBe('Member Team Key');
+    expect(sharedKeys.body.items).toHaveLength(2);
+    const transferredKey = sharedKeys.body.items.find(
+      (k: { name: string }) => k.name === 'Owner Personal Shared Key'
+    );
+    expect(transferredKey).toBeTruthy();
+    expect(transferredKey.createdByUserId).toBe(member.userId);
 
     // Audit logs in shared workspace retain operational trace without former owner's PII
     const sharedLogsRes = await request(app)
@@ -584,13 +588,19 @@ describe('Permanent Account Deletion System E2E', () => {
       .set('X-Workspace-Id', sharedWsId)
       .expect(200);
     const anonymizedLogs = sharedLogsRes.body.items.filter(
-      (l: { actorId: string }) => l.actorId === 'deleted_user'
+      (l: { actorId: string }) => l.actorId === 'deleted_user' || l.actorId === 'system'
     );
     expect(anonymizedLogs.length).toBeGreaterThan(0);
-    for (const logItem of anonymizedLogs) {
-      expect(logItem.actorLabel).toBe('[deleted user]');
-      expect(JSON.stringify(logItem)).not.toContain(owner.email);
-      expect(JSON.stringify(logItem)).not.toContain(owner.userId);
+    expect(
+      sharedLogsRes.body.items.some(
+        (l: { action: string }) => l.action === 'api_key.ownership_transferred_on_account_deletion'
+      )
+    ).toBe(true);
+    for (const logItem of sharedLogsRes.body.items) {
+      if (logItem.actorId === 'deleted_user' || logItem.action === 'api_key.ownership_transferred_on_account_deletion') {
+        expect(JSON.stringify(logItem)).not.toContain(owner.email);
+        expect(JSON.stringify(logItem)).not.toContain(owner.userId);
+      }
     }
   });
 

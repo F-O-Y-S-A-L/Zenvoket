@@ -140,6 +140,19 @@ export class CryptoService {
     return constantTimeEqual(candidateHash, expectedHash);
   }
 
+  hashAccountDeletionOtp(userId: string, otp: string): string {
+    const normalizedOtp = otp.trim();
+    return crypto
+      .createHmac('sha256', this.config.apiKeyPepper)
+      .update(`zenvoket:delete_account_otp:v1:${userId}:${normalizedOtp}`)
+      .digest('hex');
+  }
+
+  verifyAccountDeletionOtp(userId: string, otp: string, expectedHash: string): boolean {
+    const candidateHash = this.hashAccountDeletionOtp(userId, otp);
+    return constantTimeEqual(candidateHash, expectedHash);
+  }
+
   private deriveEncryptionKey(keyVersion: string): Buffer {
     return crypto
       .createHmac('sha256', this.config.signingMasterKey)

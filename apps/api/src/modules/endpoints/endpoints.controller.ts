@@ -28,8 +28,10 @@ import type {
 } from '../../common/types.js';
 import {
   createEndpointSchema,
+  testConnectionSchema,
   updateEndpointSchema,
   type CreateEndpointDto,
+  type TestConnectionDto,
   type UpdateEndpointDto,
 } from './dto/endpoints.dto.js';
 import { EndpointsService } from './endpoints.service.js';
@@ -43,6 +45,13 @@ export class EndpointsController {
   @MinWorkspaceRole('Viewer')
   async list(@CurrentWorkspaceAccess() access: WorkspaceAccessContext) {
     return this.endpointsService.listEndpoints(access.workspaceId);
+  }
+
+  @Post('test-connection')
+  @HttpCode(200)
+  @MinWorkspaceRole('Developer')
+  async testConnection(@Body(new ZodValidationPipe(testConnectionSchema)) dto: TestConnectionDto) {
+    return this.endpointsService.testConnection(dto);
   }
 
   @Post()
@@ -135,6 +144,32 @@ export class EndpointsController {
   ) {
     try {
       return await this.endpointsService.rotateSecret(
+        access.workspaceId,
+        auth.user!,
+        endpointId,
+        req.correlationId || ''
+      );
+    } catch (err) {
+      if (err instanceof NotFoundError) {
+        res.status(404);
+        return { error: 'NotFound', message: 'Endpoint not found' };
+      }
+      throw err;
+    }
+  }
+
+  @Post(':id/rotate-agent-token')
+  @HttpCode(200)
+  @MinWorkspaceRole('Admin')
+  async rotateAgentToken(
+    @Req() req: RequestWithContext,
+    @CurrentAuth() auth: AuthContext,
+    @CurrentWorkspaceAccess() access: WorkspaceAccessContext,
+    @Param('id') endpointId: string,
+    @Res({ passthrough: true }) res: Response
+  ) {
+    try {
+      return await this.endpointsService.rotateAgentToken(
         access.workspaceId,
         auth.user!,
         endpointId,

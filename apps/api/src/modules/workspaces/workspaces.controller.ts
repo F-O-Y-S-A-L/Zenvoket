@@ -92,7 +92,7 @@ export class WorkspacesController {
     return this.workspacesService.updateWorkspace(
       access.workspaceId,
       auth.user!,
-      dto.name,
+      { name: dto.name, dlqRetentionDays: dto.dlqRetentionDays },
       req.correlationId || ''
     );
   }

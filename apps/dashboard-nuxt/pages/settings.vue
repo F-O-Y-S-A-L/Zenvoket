@@ -22,6 +22,9 @@
 </template>
 
 <script setup lang="ts">
+import { usezenvoketApi } from "../composables/useApi";
+import { ref, watch, computed } from "vue";
+import { useAuthStore } from "../stores/auth";
 const api = usezenvoketApi();
 const auth = useAuthStore();
 

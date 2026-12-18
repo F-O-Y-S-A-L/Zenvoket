@@ -1,4 +1,3 @@
-
 name: zenvoket CI
 
 on:
@@ -7,50 +6,81 @@ on:
   pull_request:
     branches: [main]
 
-concurrency:
-  group: zenvoket-ci-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
   verify:
-    name: Verify Application
     runs-on: ubuntu-latest
-    timeout-minutes: 40
-
-    services:
-      redis:
-        image: redis:7.4-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
+          cache: "npm"
 
-      - name: Set npm version
-        run: npm install --global npm@11.19.1
-
-      - name: Install dependencies
+      - name: Clean install dependencies from package-lock.json
         run: npm ci
 
-      - name: Run verification
-        run: npm run verify
+      - name: Start MongoDB 7.0 Replica Set (rs0)
+        run: |
+          docker run -d --name zenvoket-mongo \
+            -p 27017:27017 \
+            mongo:7.0 \
+            mongod --replSet rs0 --bind_ip_all
+          for i in $(seq 1 30); do
+            if docker exec zenvoket-mongo mongosh --quiet --eval "db.adminCommand('ping').ok" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec zenvoket-mongo mongosh --quiet --eval "rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: '127.0.0.1:27017' }] })"
+          for i in $(seq 1 30); do
+            if docker exec zenvoket-mongo mongosh --quiet --eval "quit(db.hello().isWritablePrimary ? 0 : 1)"; then
+              echo "MongoDB rs0 PRIMARY ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "MongoDB rs0 failed to become PRIMARY"
+          exit 1
 
-      - name: Build monorepo
-        run: npm run build:monorepo
+      - name: Verify cold lint and TypeScript project references build
+        run: |
+          npm run clean
+          npm run lint
+          npm run typecheck
+
+      - name: Run database schema migrations (initial + idempotent rerun)
         env:
           NODE_ENV: production
+          MONGODB_URI: mongodb://127.0.0.1:27017/zenvoket_ci?replicaSet=rs0
+          MONGODB_DB_NAME: zenvoket_ci
+          JWT_ACCESS_SECRET: ci_verify_jwt_access_secret_32_bytes_min
+          JWT_REFRESH_SECRET: ci_verify_jwt_refresh_secret_32_bytes_min
+          API_KEY_PEPPER: ci_verify_api_key_pepper_32_bytes_minimum
+          SIGNING_MASTER_KEY: ci_verify_signing_master_key_32_bytes_min
+        run: |
+          npm run migrate
+          npm run migrate
 
-      - name: Build Docker images
-        run: docker compose build
+      - name: Run Unit Test Suite
+        run: npm run test:unit
+
+      - name: Run Integration Test Suite (MongoDB Replica Set & Multi-Process OS)
+        run: npm run test:integration
+
+      - name: Run End-to-End Test Suite
+        run: npm run test:e2e
+
+      - name: Build Production Monorepo & Root Dashboard
+        run: |
+          npm run build:monorepo
+          npm run build
+
+      - name: Validate Docker Compose & Build Production Images
+        run: |
+          docker compose config -q
+          docker compose build
+
+      - name: Cleanup MongoDB CI container
+        if: always()
+        run: docker rm -f zenvoket-mongo >/dev/null 2>&1 || true

@@ -1,14 +1,22 @@
 import { Injectable } from '@nestjs/common';
 import pino, { type Logger } from 'pino';
-import { loadConfig, parseTrustProxySetting, type zenvoketEnvConfig } from '@zenvoket/config';
+import {
+  loadConfig,
+  parseOriginList,
+  parseTrustProxySetting,
+  resolveRuntimeRoleFlags,
+  type ZenvoketEnvConfig,
+} from '@zenvoket/config';
 
 @Injectable()
 export class AppConfigService {
-  private readonly cfg: zenvoketEnvConfig;
+  private readonly cfg: ZenvoketEnvConfig;
+  private readonly roleFlags: ReturnType<typeof resolveRuntimeRoleFlags>;
   readonly logger: Logger;
 
   constructor() {
     this.cfg = loadConfig(process.env);
+    this.roleFlags = resolveRuntimeRoleFlags(process.env);
     this.logger = pino({
       level: process.env.LOG_LEVEL || 'info',
       redact: {
@@ -38,7 +46,7 @@ export class AppConfigService {
     });
   }
 
-  get env(): zenvoketEnvConfig {
+  get env(): ZenvoketEnvConfig {
     return this.cfg;
   }
 
@@ -47,7 +55,11 @@ export class AppConfigService {
   }
 
   get isProd(): boolean {
-    return this.cfg.isProd;
+    return (process.env.NODE_ENV || this.cfg.nodeEnv) === 'production';
+  }
+
+  get isServerless(): boolean {
+    return this.roleFlags.isServerless;
   }
 
   get port(): number {
@@ -69,44 +81,94 @@ export class AppConfigService {
   }
 
   get corsOrigins(): string[] {
-    const set = new Set<string>(this.cfg.corsOrigins);
-    const extra = process.env.CORS_ORIGINS;
-    if (extra) {
-      for (const entry of extra.split(',')) {
-        const cleaned = entry.trim().replace(/\/+$/, '');
-        if (cleaned) set.add(cleaned);
-      }
+    return parseOriginList(process.env.CORS_ORIGINS, [
+      ...this.cfg.corsOrigins,
+      this.publicUrl,
+      this.frontendUrl,
+    ]);
+  }
+
+  get trustedOrigins(): string[] {
+    const extras = [
+      ...this.cfg.trustedOrigins,
+      ...this.corsOrigins,
+      this.appUrl,
+      this.frontendUrl,
+    ];
+    if (!this.isProd) {
+      extras.push(`http://localhost:${this.port}`, `http://127.0.0.1:${this.port}`);
     }
-    try {
-      set.add(new URL(this.publicUrl).origin);
-    } catch {
-      // ignore invalid URL
-    }
-    return Array.from(set);
+    const merged = [
+      process.env.TRUSTED_ORIGINS || '',
+      process.env.CORS_ORIGINS || '',
+    ]
+      .filter(Boolean)
+      .join(',');
+    return parseOriginList(merged, extras);
   }
 
   get trustProxy(): boolean | number | string {
     return parseTrustProxySetting(process.env.TRUST_PROXY ?? this.cfg.trustProxy);
   }
 
+  get serviceRole() {
+    return this.roleFlags.serviceRole;
+  }
+
+  get enableHttp(): boolean {
+    return this.roleFlags.enableHttp;
+  }
+
+  get enableWorker(): boolean {
+    return this.roleFlags.enableWorker;
+  }
+
+  get enableOutbox(): boolean {
+    return this.roleFlags.enableOutbox;
+  }
+
+  get workerHealthPort(): number {
+    return this.cfg.workerHealthPort;
+  }
+
+  get outboxHealthPort(): number {
+    return this.cfg.outboxHealthPort;
+  }
+
+  get workerConcurrency(): number {
+    return this.cfg.workerConcurrency;
+  }
+
+  get jobLeaseMs(): number {
+    return this.cfg.jobLeaseMs;
+  }
+
+  get workerPollMs(): number {
+    return this.cfg.workerPollMs;
+  }
+
+  get outboxPollMs(): number {
+    return this.cfg.outboxPollMs;
+  }
+
+  get localAgentLeaseMs(): number {
+    return this.cfg.localAgentLeaseMs;
+  }
+
+  get maxOutboxAttempts(): number {
+    return this.cfg.maxOutboxAttempts;
+  }
+
   get mongodbUri(): string {
-    return this.cfg.mongodbUriConfigured ? this.cfg.mongodbUri : '';
+    return (process.env.MONGODB_URI?.trim() || (this.cfg.mongodbUriConfigured ? this.cfg.mongodbUri : ''));
   }
 
   get mongodbUriConfigured(): boolean {
-    return this.cfg.mongodbUriConfigured;
+    return Boolean(this.mongodbUri);
   }
 
   get mongodbDbName(): string {
-    return this.cfg.mongodbDbName;
-  }
-
-  get redisUrl(): string {
-    return this.cfg.redisUrlConfigured ? this.cfg.redisUrl : '';
-  }
-
-  get redisUrlConfigured(): boolean {
-    return this.cfg.redisUrlConfigured;
+    return process.env.MONGODB_DB_NAME?.trim() || this.cfg.mongodbDbName;
   }
 
   get jwtAccessSecret(): string {
@@ -214,10 +276,23 @@ export class AppConfigService {
   }
 
   get disableDiskStore(): boolean {
-    return process.env.zenvoket_DISABLE_DISK_STORE === 'true' || this.cfg.disableDiskStore;
+    return process.env.Zenvoket_DISABLE_DISK_STORE === 'true' || this.cfg.disableDiskStore;
   }
 
   get enableSwagger(): boolean {
     return process.env.ENABLE_SWAGGER === 'true' || this.cfg.enableSwagger;
+  }
+
+  get enableSourceExport(): boolean {
+    if (this.isProd) return false;
+    const raw = process.env.ENABLE_SOURCE_EXPORT?.trim().toLowerCase();
+    if (raw === 'true' || raw === '1') return true;
+    if (raw === 'false' || raw === '0') return false;
+    return this.cfg.enableSourceExport;
+  }
+
+  get sourceExportToken(): string {
+    if (this.isProd) return '';
+    return (process.env.SOURCE_EXPORT_TOKEN ?? this.cfg.sourceExportToken).trim();
   }
 }

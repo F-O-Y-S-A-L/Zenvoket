@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import request from 'supertest';
 
 process.env.NODE_ENV = 'test';
-process.env.zenvoket_DISABLE_DISK_STORE = 'true';
+process.env.ZENVOKET_DISABLE_DISK_STORE = 'true';
 process.env.WEBHOOK_MAX_ATTEMPTS = '2';
 
 import {
@@ -42,6 +42,7 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
     GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
     GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID,
     GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET,
+    TRUSTED_ORIGINS: process.env.TRUSTED_ORIGINS,
   };
 
   beforeAll(async () => {
@@ -60,6 +61,8 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
     process.env.GOOGLE_CLIENT_SECRET = 'test-google-client-secret';
     process.env.GITHUB_CLIENT_ID = 'test-github-client-id';
     process.env.GITHUB_CLIENT_SECRET = 'test-github-client-secret';
+    process.env.TRUSTED_ORIGINS =
+      'https://ais-dev-6ecruyl6jamulkwxc4rhsc-222132256418.asia-southeast1.run.app';
   });
 
   afterEach(() => {
@@ -77,6 +80,7 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
     restore('GOOGLE_CLIENT_SECRET');
     restore('GITHUB_CLIENT_ID');
     restore('GITHUB_CLIENT_SECRET');
+    restore('TRUSTED_ORIGINS');
   });
 
   it('reports provider configuration state and returns 503 when OAuth credentials are unset', async () => {
@@ -121,10 +125,19 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
     const availRes = await request(app).get('/api/v1/auth/oauth/providers').expect(200);
     expect(availRes.body.providers.google.configured).toBe(true);
 
+    const trustedRunAppOrigin =
+      'https://ais-dev-6ecruyl6jamulkwxc4rhsc-222132256418.asia-southeast1.run.app';
     const urlRes = await request(app)
       .get('/api/v1/auth/oauth/google/url')
-      .query({ origin: 'https://ais-dev-6ecruyl6jamulkwxc4rhsc-222132256418.asia-southeast1.run.app' })
+      .query({ origin: trustedRunAppOrigin })
       .expect(200);
+
+    // Untrusted wildcard subdomain origin must be rejected
+    const untrustedRes = await request(app)
+      .get('/api/v1/auth/oauth/google/url')
+      .query({ origin: 'https://untrusted-app.run.app' })
+      .expect(400);
+    expect(untrustedRes.body.error).toBe('UntrustedOrigin');
 
     const authUrl = new URL(urlRes.body.url as string);
     expect(authUrl.origin).toBe('https://accounts.google.com');
@@ -141,12 +154,15 @@ describe('Google & GitHub OAuth Authentication E2E', () => {
 
     expect(observedPkceVerifier).toBeTruthy();
     expect(cbRes.headers['content-type']).toContain('text/html');
+    expect(cbRes.text).toContain(`var targetOrigin = ${JSON.stringify(trustedRunAppOrigin)};`);
+    expect(cbRes.text).toContain('window.opener.postMessage(payload, targetOrigin);');
+    expect(cbRes.text).not.toContain("postMessage(payload, '*')");
     const rawSetCookie = cbRes.headers['set-cookie'] as string | string[] | undefined;
     const setCookies = Array.isArray(rawSetCookie) ? rawSetCookie : rawSetCookie ? [rawSetCookie] : [];
     expect(setCookies.some((c) => c.startsWith('hr_refresh_token='))).toBe(true);
 
     const htmlPayload = extractOAuthPayloadFromHtml(cbRes.text);
-    expect(htmlPayload.type).toBe('zenvoket_OAUTH_RESULT');
+    expect(htmlPayload.type).toBe('ZENVOKET_OAUTH_RESULT');
     expect(htmlPayload.ok).toBe(true);
     expect(htmlPayload.provider).toBe('google');
     expect(htmlPayload.exchangeCode).toBeTruthy();

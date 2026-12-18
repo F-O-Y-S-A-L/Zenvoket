@@ -3,12 +3,18 @@ import { QueryValidationError } from './errors.js';
 import type { EndpointDoc, RequestWithContext } from './types.js';
 
 export function sanitizeEndpoint(ep: EndpointDoc) {
+  const deliveryMode = ep.deliveryMode || (ep.isBuiltInTestReceiver ? 'test_receiver' : 'production');
+  const localAgentOnline =
+    deliveryMode === 'local_agent' &&
+    Boolean(ep.localAgentLastSeenAt && Date.now() - Date.parse(ep.localAgentLastSeenAt) < 30_000);
+
   return {
     id: ep.id,
     workspaceId: ep.workspaceId,
     url: ep.url,
     description: ep.description,
     status: ep.status,
+    deliveryMode,
     subscribedEventTypes: ep.subscribedEventTypes,
     metadata: ep.metadata,
     rateLimitPerMinute: ep.rateLimitPerMinute,
@@ -21,6 +27,9 @@ export function sanitizeEndpoint(ep: EndpointDoc) {
     },
     isBuiltInTestReceiver: ep.isBuiltInTestReceiver,
     testReceiverToken: ep.testReceiverToken || null,
+    localAgentTokenPrefix: ep.localAgentTokenPrefix || null,
+    localAgentLastSeenAt: ep.localAgentLastSeenAt || null,
+    localAgentOnline,
     lastSuccessfulDeliveryAt: ep.lastSuccessfulDeliveryAt || null,
     lastFailedDeliveryAt: ep.lastFailedDeliveryAt || null,
     circuitBreaker: ep.circuitBreaker,
@@ -55,7 +64,7 @@ export function verifyCsrfForCookieRequest(
   trustProxy: boolean | number | string
 ): boolean {
   const xRequestedWith = req.get('x-requested-with');
-  if (xRequestedWith === 'zenvoket') return true;
+  if (xRequestedWith === 'Zenvoket') return true;
   const origin = req.get('origin');
   const host = (trustProxy ? req.get('x-forwarded-host') : undefined) || req.get('host');
   if (!origin || !host) return false;

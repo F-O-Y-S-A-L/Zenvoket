@@ -121,12 +121,14 @@ export class AccountDeletionNotFoundError extends Error {
 export class OAuthError extends Error {
   readonly statusCode: number;
   readonly code: string;
+  readonly targetOrigin?: string;
 
-  constructor(statusCode: number, code: string, message: string) {
+  constructor(statusCode: number, code: string, message: string, targetOrigin?: string) {
     super(message);
     this.name = 'OAuthError';
     this.statusCode = statusCode;
     this.code = code;
+    this.targetOrigin = targetOrigin;
   }
 }
 

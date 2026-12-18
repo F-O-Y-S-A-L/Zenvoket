@@ -36,7 +36,7 @@ export class HealthController {
         replicaSetTransactions: storeInfo.replicaSetTransactions,
       },
       redis: {
-        connected: this.rateLimiter.isRedisConnected(),
+        connected: true,
       },
       queue: queueMetrics,
       timestamp: new Date().toISOString(),

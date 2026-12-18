@@ -29,19 +29,19 @@ export function renderRegistrationOtpEmail(params: {
   const safeName = escapeHtml(params.name.trim() || 'there');
   const safeOtp = escapeHtml(params.otp);
   const mins = params.expiryMinutes;
-  const subject = `Your zenvoket verification code: ${params.otp}`;
+  const subject = `Your Zenvoket verification code: ${params.otp}`;
 
   const text = [
     `Hi ${params.name.trim() || 'there'},`,
     '',
-    'Complete your zenvoket registration by entering this 6-digit verification code:',
+    'Complete your Zenvoket registration by entering this 6-digit verification code:',
     '',
     `    ${params.otp}`,
     '',
     `This code expires in ${mins} minutes.`,
     '',
-    'Security notice: Never share this verification code with anyone. zenvoket staff will never ask you for your code.',
-    'If you did not request a zenvoket account, you can safely ignore this email.',
+    'Security notice: Never share this verification code with anyone. Zenvoket staff will never ask you for your code.',
+    'If you did not request a Zenvoket account, you can safely ignore this email.',
   ].join('\n');
 
   const html = `<!doctype html>
@@ -50,7 +50,7 @@ export function renderRegistrationOtpEmail(params: {
     <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;margin:0 auto;background-color:#101014;border:1px solid #27272A;border-radius:12px;overflow:hidden;">
       <tr>
         <td style="padding:24px 28px;border-bottom:1px solid #27272A;">
-          <span style="font-size:16px;font-weight:700;letter-spacing:-0.02em;color:#FAFAFA;">zenvoket</span>
+          <span style="font-size:16px;font-weight:700;letter-spacing:-0.02em;color:#FAFAFA;">Zenvoket</span>
           <span style="display:inline-block;margin-left:8px;font-size:12px;color:#A1A1AA;">Account Verification</span>
         </td>
       </tr>
@@ -58,7 +58,7 @@ export function renderRegistrationOtpEmail(params: {
         <td style="padding:28px;">
           <p style="margin:0 0 14px;font-size:15px;line-height:1.5;color:#E4E4E7;">Hi ${safeName},</p>
           <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#A1A1AA;">
-            Enter the following 6-digit verification code to verify your email address and activate your zenvoket workspace:
+            Enter the following 6-digit verification code to verify your email address and activate your Zenvoket workspace:
           </p>
           <div style="margin:0 0 20px;padding:18px 20px;background-color:#09090B;border:1px solid #27272A;border-radius:10px;text-align:center;">
             <span style="font-family:'JetBrains Mono',SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:30px;font-weight:700;letter-spacing:0.32em;color:#FAFAFA;">${safeOtp}</span>
@@ -67,13 +67,13 @@ export function renderRegistrationOtpEmail(params: {
             <strong>Expires in ${mins} minutes.</strong> Your account is only created after this code is verified.
           </p>
           <div style="padding:12px 14px;border:1px solid #3F3F46;background-color:#18181B;border-radius:8px;font-size:12px;line-height:1.5;color:#A1A1AA;">
-            <strong style="color:#F59E0B;">Security notice:</strong> Do not share this code with anyone. zenvoket support will never ask for your verification code. If you did not initiate this sign-up, please ignore this email.
+            <strong style="color:#F59E0B;">Security notice:</strong> Do not share this code with anyone. Zenvoket support will never ask for your verification code. If you did not initiate this sign-up, please ignore this email.
           </div>
         </td>
       </tr>
       <tr>
         <td style="padding:16px 28px;border-top:1px solid #27272A;font-size:11px;color:#71717A;">
-          zenvoket Webhook Infrastructure Platform
+          Zenvoket Webhook Infrastructure Platform
         </td>
       </tr>
     </table>
@@ -163,6 +163,170 @@ export function renderPasswordResetEmail(params: {
           </div>
           <div style="padding:12px 14px;border:1px solid #3F3F46;background-color:#18181B;border-radius:8px;font-size:12px;line-height:1.5;color:#A1A1AA;">
             <strong style="color:#F59E0B;">Security notice:</strong> If you did not request a password reset, you can safely ignore this email—your account password has not been changed. Do not share this reset link with anyone.
+          </div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:16px 28px;border-top:1px solid #27272A;font-size:11px;color:#71717A;">
+          Zenvoket · Automated Security Notification
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+
+  return { subject, text, html };
+}
+
+export function renderAlertNotificationEmail(params: {
+  recipientName: string;
+  workspaceName: string;
+  severity: 'info' | 'warning' | 'critical';
+  title: string;
+  message: string;
+  endpointUrl?: string | null;
+  deliveryId?: string | null;
+  eventType?: string | null;
+  httpStatus?: number | null;
+  errorDetail?: string | null;
+  dashboardUrl?: string;
+}): { subject: string; text: string; html: string } {
+  const safeName = escapeHtml(params.recipientName.trim() || 'there');
+  const safeWorkspace = escapeHtml(params.workspaceName.trim() || 'Workspace');
+  const safeTitle = escapeHtml(params.title);
+  const safeMessage = escapeHtml(params.message);
+  const severityTag = params.severity.toUpperCase();
+  const severityColor =
+    params.severity === 'critical'
+      ? '#EF4444'
+      : params.severity === 'warning'
+        ? '#F59E0B'
+        : '#10B981';
+
+  const subject = `[Zenvoket · ${severityTag}] ${params.title}`;
+  const detailLines = [
+    `Workspace: ${params.workspaceName}`,
+    params.endpointUrl ? `Endpoint: ${params.endpointUrl}` : null,
+    params.eventType ? `Event Type: ${params.eventType}` : null,
+    params.deliveryId ? `Delivery ID: ${params.deliveryId}` : null,
+    params.httpStatus !== undefined && params.httpStatus !== null
+      ? `HTTP Status: ${params.httpStatus}`
+      : null,
+    params.errorDetail ? `Detail: ${params.errorDetail}` : null,
+  ].filter(Boolean) as string[];
+
+  const text = [
+    `Hi ${params.recipientName.trim() || 'there'},`,
+    '',
+    `${params.title}`,
+    params.message,
+    '',
+    ...detailLines,
+    params.dashboardUrl ? `\nInspect in Zenvoket: ${params.dashboardUrl}` : '',
+  ]
+    .filter((line) => line !== '')
+    .join('\n');
+
+  const safeDetailsHtml = detailLines
+    .map(
+      (line) =>
+        `<p style="margin:0 0 6px;font-family:'JetBrains Mono',SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:12px;line-height:1.5;color:#D4D4D8;">${escapeHtml(line)}</p>`
+    )
+    .join('');
+
+  const safeCta = params.dashboardUrl
+    ? `<table role="presentation" cellspacing="0" cellpadding="0" style="margin:20px 0 0;">
+        <tr>
+          <td align="center" style="border-radius:8px;background-color:#8B5CF6;">
+            <a href="${escapeHtml(params.dashboardUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;padding:10px 20px;font-size:13px;font-weight:600;color:#FFFFFF;text-decoration:none;border-radius:8px;">
+              Open Notification Center
+            </a>
+          </td>
+        </tr>
+      </table>`
+    : '';
+
+  const html = `<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:24px;background-color:#09090B;color:#FAFAFA;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:540px;margin:0 auto;background-color:#101014;border:1px solid #27272A;border-radius:12px;overflow:hidden;">
+      <tr>
+        <td style="padding:20px 26px;border-bottom:1px solid #27272A;background-color:#15151A;">
+          <span style="font-size:15px;font-weight:700;color:#FAFAFA;">Zenvoket Alert</span>
+          <span style="display:inline-block;margin-left:10px;font-size:11px;font-weight:700;color:${severityColor};letter-spacing:0.06em;">${severityTag}</span>
+          <span style="display:inline-block;margin-left:8px;font-size:12px;color:#A1A1AA;">· ${safeWorkspace}</span>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:26px;">
+          <h1 style="margin:0 0 10px;font-size:18px;line-height:1.35;font-weight:600;color:#FAFAFA;">${safeTitle}</h1>
+          <p style="margin:0 0 12px;font-size:14px;line-height:1.5;color:#E4E4E7;">Hi ${safeName},</p>
+          <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#A1A1AA;">${safeMessage}</p>
+          <div style="padding:14px 16px;background-color:#09090B;border:1px solid #27272A;border-radius:8px;">
+            ${safeDetailsHtml}
+          </div>
+          ${safeCta}
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:14px 26px;border-top:1px solid #27272A;font-size:11px;color:#71717A;">
+          Zenvoket Webhook Reliability &amp; Alerting
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+
+  return { subject, text, html };
+}
+
+export function renderAccountDeletionOtpEmail(params: {
+  name: string;
+  otp: string;
+  expiryMinutes: number;
+}): { subject: string; text: string; html: string } {
+  const safeName = escapeHtml(params.name.trim() || 'there');
+  const safeOtp = escapeHtml(params.otp);
+  const mins = params.expiryMinutes;
+  const subject = `Confirm Zenvoket account deletion: ${params.otp}`;
+
+  const text = [
+    `Hi ${params.name.trim() || 'there'},`,
+    '',
+    'We received a request to permanently delete your Zenvoket account.',
+    'Enter this 6-digit verification code to confirm account deletion:',
+    '',
+    `    ${params.otp}`,
+    '',
+    `This code expires in ${mins} minutes and can only be used once.`,
+    '',
+    'Security notice: Account deletion is permanent. If you did not request this deletion, immediately secure your account and ignore this email.',
+  ].join('\n');
+
+  const html = `<!doctype html>
+<html lang="en">
+  <body style="margin:0;padding:24px;background-color:#09090B;color:#FAFAFA;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;">
+    <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:520px;margin:0 auto;background-color:#101014;border:1px solid #27272A;border-radius:12px;overflow:hidden;">
+      <tr>
+        <td style="padding:22px 28px;border-bottom:1px solid #27272A;background-color:#15151A;">
+          <span style="font-size:16px;font-weight:700;letter-spacing:-0.02em;color:#FAFAFA;">Zenvoket</span>
+          <span style="display:inline-block;margin-left:8px;font-size:12px;color:#FCA5A5;">Account Deletion Verification</span>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:28px;">
+          <p style="margin:0 0 14px;font-size:15px;line-height:1.5;color:#E4E4E7;">Hi ${safeName},</p>
+          <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#A1A1AA;">
+            Enter the following 6-digit security code to confirm permanent deletion of your Zenvoket account:
+          </p>
+          <div style="margin:0 0 20px;padding:18px 20px;background-color:#09090B;border:1px solid #7F1D1D;border-radius:10px;text-align:center;">
+            <span style="font-family:'JetBrains Mono',SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:30px;font-weight:700;letter-spacing:0.32em;color:#FAFAFA;">${safeOtp}</span>
+          </div>
+          <p style="margin:0 0 16px;font-size:13px;line-height:1.5;color:#D4D4D8;">
+            <strong>Expires in ${mins} minutes.</strong> This code authorizes permanent deletion of your account and solo workspaces.
+          </p>
+          <div style="padding:12px 14px;border:1px solid #7F1D1D;background-color:#18181B;border-radius:8px;font-size:12px;line-height:1.5;color:#FCA5A5;">
+            <strong>Security warning:</strong> Never share this code with anyone. If you did not request account deletion, ignore this email and review your active sessions immediately.
           </div>
         </td>
       </tr>
@@ -294,8 +458,8 @@ export class EmailService {
         html: rendered.html,
         sentAt: new Date().toISOString(),
       });
-      if (capturedOutbox.length > 50) {
-        capturedOutbox.length = 50;
+      if (capturedOutbox.length > 200) {
+        capturedOutbox.length = 200;
       }
       this.config.logger.info(
         { to: params.to },
@@ -303,6 +467,95 @@ export class EmailService {
       );
     } else {
       this.config.logger.info({ to: params.to }, 'Password reset email dispatched via SMTP');
+    }
+  }
+
+  async sendAlertNotificationEmail(params: {
+    to: string;
+    recipientName: string;
+    workspaceName: string;
+    severity: 'info' | 'warning' | 'critical';
+    title: string;
+    message: string;
+    endpointUrl?: string | null;
+    deliveryId?: string | null;
+    eventType?: string | null;
+    httpStatus?: number | null;
+    errorDetail?: string | null;
+    dashboardUrl?: string;
+  }): Promise<void> {
+    const rendered = renderAlertNotificationEmail(params);
+    const transporter = this.getTransporter();
+    await transporter.sendMail({
+      from: this.config.emailFrom,
+      to: params.to,
+      subject: rendered.subject,
+      text: rendered.text,
+      html: rendered.html,
+    });
+
+    if (!this.config.smtpHost && !this.config.isProd) {
+      capturedOutbox.unshift({
+        to: params.to.toLowerCase().trim(),
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html,
+        sentAt: new Date().toISOString(),
+      });
+      if (capturedOutbox.length > 200) {
+        capturedOutbox.length = 200;
+      }
+      this.config.logger.info(
+        { to: params.to, title: params.title },
+        'Alert notification email queued via non-production transport'
+      );
+    } else {
+      this.config.logger.info(
+        { to: params.to, title: params.title },
+        'Alert notification email dispatched via SMTP'
+      );
+    }
+  }
+
+  async sendAccountDeletionOtpEmail(params: {
+    to: string;
+    name: string;
+    otp: string;
+    expiryMinutes?: number;
+  }): Promise<void> {
+    const expiryMinutes = params.expiryMinutes ?? this.config.otpExpiryMinutes;
+    const rendered = renderAccountDeletionOtpEmail({
+      name: params.name,
+      otp: params.otp,
+      expiryMinutes,
+    });
+
+    const transporter = this.getTransporter();
+    await transporter.sendMail({
+      from: this.config.emailFrom,
+      to: params.to,
+      subject: rendered.subject,
+      text: rendered.text,
+      html: rendered.html,
+    });
+
+    if (!this.config.smtpHost && !this.config.isProd) {
+      capturedOutbox.unshift({
+        to: params.to.toLowerCase().trim(),
+        subject: rendered.subject,
+        text: rendered.text,
+        html: rendered.html,
+        sentAt: new Date().toISOString(),
+      });
+      if (capturedOutbox.length > 200) {
+        capturedOutbox.length = 200;
+      }
+      this.config.logger.info(
+        { to: params.to },
+        'Account deletion OTP email queued via non-production transport'
+      );
+    } else {
+      this.config.logger.info({ to: params.to }, 'Account deletion OTP email dispatched via SMTP');
     }
   }
 }

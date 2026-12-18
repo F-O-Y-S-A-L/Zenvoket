@@ -1,3 +1,4 @@
+import { describe, expect, test } from 'vitest';
 import { constructEvent, WebhookVerificationError } from '../../packages/sdk-node/src/index.js';
 import { isRestrictedIpAddress, signWebhook } from '../../packages/shared/src/index.js';
 

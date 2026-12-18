@@ -33,6 +33,10 @@
 </template>
 
 <script setup lang="ts">
+import { onMounted, ref, watch } from 'vue';
+import { usezenvoketApi } from '../../composables/useApi';
+import { useAuthStore } from '../../stores/auth';
+
 const api = usezenvoketApi();
 const auth = useAuthStore();
 const overview = ref<{ totalEvents: number; totalDeliveries: number; succeededDeliveries: number; p95LatencyMs: number } | null>(null);

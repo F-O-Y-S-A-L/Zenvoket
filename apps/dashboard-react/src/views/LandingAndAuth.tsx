@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
-  Download,
   Eye,
   EyeOff,
   KeyRound,
@@ -13,11 +12,11 @@ import {
   Sun,
   Webhook,
 } from 'lucide-react';
-import { apiRequest, apiUrl, getApiBaseUrl, setAuthTokens } from '../api';
+import { apiRequest, getApiBaseUrl, setAuthTokens } from '../api';
 import { Button, Card, CopyButton, FieldLabel, inputBaseClass } from '../components/UiPrimitives';
 import type { RouteId, User, Workspace } from '../types';
 
-const CURL_SNIPPET = `curl -X POST https://api.zenvoket.dev/api/v1/events \\
+const CURL_SNIPPET = `curl -X POST http://localhost:3000/api/v1/events \\
   -H "Authorization: Bearer hr_live_..." \\
   -H "Idempotency-Key: ord_123_created" \\
   -H "Content-Type: application/json" \\
@@ -30,13 +29,25 @@ const CURL_SNIPPET = `curl -X POST https://api.zenvoket.dev/api/v1/events \\
     }
   }'`;
 
-const SDK_SNIPPET = `import { constructEvent } from '@zenvoket/sdk-node';
+const SDK_SNIPPET = `import { ZenvoketClient, constructEvent } from '@zenvoket/sdk-node';
 
+// 1) Ingest events from your backend (POST /api/v1/events)
+const zenvoket = new ZenvoketClient({
+  apiKey: process.env.ZENVOKET_API_KEY!,
+  baseUrl: process.env.ZENVOKET_BASE_URL || 'http://localhost:3000',
+});
+await zenvoket.events.ingest({
+  type: 'order.created',
+  data: { orderId: 'ord_123', amount: 1500, currency: 'BDT' },
+  idempotencyKey: 'ord_123_created',
+});
+
+// 2) Verify inbound webhooks on your customer endpoint
 app.post('/webhooks', express.raw({ type: 'application/json' }), (req, res) => {
   const event = constructEvent({
     rawBody: req.body.toString('utf8'),
     headers: req.headers,
-    secrets: [process.env.zenvoket_SIGNING_SECRET!],
+    secrets: [process.env.WEBHOOK_SIGNING_SECRET!],
     toleranceSeconds: 300,
   });
 
@@ -65,7 +76,7 @@ export function LandingPage({
             onClick={() => onNavigate('landing')}
             className="text-base font-bold tracking-tight text-[#09090B] dark:text-[#FAFAFA] whitespace-nowrap shrink-0 font-display cursor-pointer"
           >
-            zenvoket
+            Zenvoket
           </button>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#52525B] dark:text-[#A1A1AA]">
@@ -120,7 +131,7 @@ export function LandingPage({
               Webhook infrastructure engineered for zero silent drops.
             </h1>
             <p className="mt-5 text-base text-[#52525B] dark:text-[#A1A1AA] max-w-2xl leading-relaxed">
-              zenvoket separates event ingestion from outbound HTTP delivery using atomic MongoDB outbox transactions, BullMQ exponential backoff, immutable attempt logs, Dead Letter Queue replay, and DNS-pinned SSRF protection.
+              Zenvoket separates event ingestion from outbound HTTP delivery using atomic MongoDB outbox transactions, lease-fenced job workers with exponential backoff, immutable attempt logs, Dead Letter Queue replay, and DNS-pinned SSRF protection.
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <Button
@@ -131,13 +142,6 @@ export function LandingPage({
                 {isAuthenticated ? 'Go to Dashboard' : 'Create Workspace'}
                 <ArrowRight className="w-4 h-4" />
               </Button>
-              <a
-                href={apiUrl('/system/export-zip')}
-                className="inline-flex items-center gap-1.5 h-9 px-4 text-xs sm:text-sm font-medium rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15151A] text-[#09090B] dark:text-[#FAFAFA] hover:bg-[#F4F4F5] dark:hover:bg-[#1C1C22] transition-colors whitespace-nowrap shrink-0"
-              >
-                <Download className="w-4 h-4" />
-                Download Monorepo ZIP
-              </a>
               <Button
                 type="button"
                 variant="ghost"
@@ -185,10 +189,10 @@ export function LandingPage({
               <Card className="p-6 hover:border-[#8B5CF6]/40 transition-colors duration-150">
                 <Webhook className="w-5 h-5 text-[#8B5CF6]" />
                 <h3 className="mt-4 text-base font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                  Transactional Outbox & BullMQ
+                  Transactional Outbox &amp; Durable Queue
                 </h3>
                 <p className="mt-2 text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
-                  Events, deliveries, and outbox records commit together inside one atomic transaction. A standalone dispatcher claims unpublished records, recovers stale locks, and reconciles orphaned jobs.
+                  Events, deliveries, and outbox records commit together inside one MongoDB transaction. Standalone dispatchers and lease-fenced workers process jobs without Redis, recover stale leases, and reconcile orphans.
                 </p>
               </Card>
               <Card className="p-6 hover:border-[#8B5CF6]/40 transition-colors duration-150">
@@ -261,7 +265,7 @@ export function LandingPage({
 
       <footer className="border-t border-[#E4E4E7] dark:border-[#27272A] py-8">
         <div className="max-w-7xl mx-auto px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#71717A]">
-          <span>zenvoket Webhook Infrastructure Platform</span>
+          <span>Zenvoket Webhook Infrastructure Platform</span>
           <div className="flex items-center gap-6">
             <button
               type="button"
@@ -277,12 +281,6 @@ export function LandingPage({
             >
               Register
             </button>
-            <a
-              href={apiUrl('/system/export-zip')}
-              className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors"
-            >
-              Export ZIP
-            </a>
           </div>
         </div>
       </footer>
@@ -347,6 +345,7 @@ export function AuthPages({
   const verifyInFlightRef = React.useRef(false);
   const lastAttemptedOtpRef = React.useRef<string | null>(null);
   const oauthPopupWatcherRef = React.useRef<number | null>(null);
+  const oauthPopupRef = React.useRef<Window | null>(null);
   const oauthCompletedRef = React.useRef(false);
 
   const stopOAuthWatcher = React.useCallback(() => {
@@ -379,7 +378,7 @@ export function AuthPages({
         onNotify(
           'success',
           res.isNewUser ? 'Workspace created' : 'Signed in',
-          res.isNewUser ? `Welcome to zenvoket, ${res.user.name}` : `Welcome back, ${res.user.name}`
+          res.isNewUser ? `Welcome to Zenvoket, ${res.user.name}` : `Welcome back, ${res.user.name}`
         );
         onAuthSuccess(res.user, res.workspaces || [{ ...res.defaultWorkspace, role: 'Owner' }]);
       } catch (err) {
@@ -394,27 +393,23 @@ export function AuthPages({
   );
 
   React.useEffect(() => {
+    const configuredTrusted = String(import.meta.env?.VITE_TRUSTED_OAUTH_ORIGINS || '')
+      .split(',')
+      .map((entry) => entry.trim().replace(/\/+$/, ''))
+      .filter((entry) => Boolean(entry) && !entry.includes('*'));
+
     const isAllowedOrigin = (origin: string) => {
       if (origin === window.location.origin) return true;
       try {
+        const normalized = new URL(origin).origin;
         const apiBase = getApiBaseUrl();
         if (apiBase.startsWith('http://') || apiBase.startsWith('https://')) {
-          if (new URL(apiBase).origin === origin) return true;
+          if (new URL(apiBase).origin === normalized) return true;
         }
-        const parsed = new URL(origin);
-        if (
-          parsed.protocol === 'https:' &&
-          (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.vercel.app'))
-        ) {
-          return true;
-        }
-        if (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
-          return true;
-        }
+        return configuredTrusted.includes(normalized);
       } catch {
         return false;
       }
-      return false;
     };
 
     const onMessage = (
@@ -422,13 +417,16 @@ export function AuthPages({
         type?: string;
         ok?: boolean;
         provider?: 'google' | 'github';
+        purpose?: 'login' | 'delete_reauth';
         exchangeCode?: string;
         error?: string;
       }>
     ) => {
       if (!isAllowedOrigin(event.origin)) return;
+      if (oauthPopupRef.current && event.source !== oauthPopupRef.current) return;
       const data = event.data;
-      if (!data || data.type !== 'zenvoket_OAUTH_RESULT') return;
+      if (!data || data.type !== 'Zenvoket_OAUTH_RESULT') return;
+      if (data.purpose === 'delete_reauth') return;
 
       oauthCompletedRef.current = true;
       stopOAuthWatcher();
@@ -476,6 +474,7 @@ export function AuthPages({
       'zenvoket_oauth',
       'width=520,height=640,scrollbars=yes,resizable=yes'
     );
+    oauthPopupRef.current = popup;
     if (!popup) {
       setOauthBusy(null);
       setError('Popup was blocked by your browser. Allow popups for this site and try again.');
@@ -932,9 +931,9 @@ export function AuthPages({
   };
 
   const titleMap = {
-    register: 'Create your zenvoket account',
+    register: 'Create your Zenvoket account',
     'verify-otp': 'Verify your email address',
-    login: 'Sign in to zenvoket',
+    login: 'Sign in to Zenvoket',
     'verify-email': 'Verify your email address',
     'forgot-password': 'Reset your password',
     'reset-password': 'Choose a new password',
@@ -987,7 +986,7 @@ export function AuthPages({
           <span className="w-6 h-6 rounded-md bg-[#8B5CF6]/15 border border-[#8B5CF6]/40 flex items-center justify-center text-[#8B5CF6]">
             <Lock className="w-3.5 h-3.5" />
           </span>
-          zenvoket
+          Zenvoket
         </button>
         <h1 className="mt-5 text-center text-2xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
           {titleMap[mode]}

@@ -1,7 +1,7 @@
 {
   "name": "@zenvoket/sdk-node",
   "version": "1.0.0",
-  "description": "Official Node.js and TypeScript verification SDK for zenvoket webhooks.",
+  "description": "Official Node.js and TypeScript ingestion and webhook verification SDK for Zenvoket.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {

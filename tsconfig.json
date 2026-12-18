@@ -3,8 +3,9 @@
     "target": "ES2022",
     "experimentalDecorators": true,
     "useDefineForClassFields": false,
+    "strict": true,
     "module": "ESNext",
-    "types": ["vite/client"],
+    "types": ["vite/client", "node"],
     "lib": [
       "ES2022",
       "DOM",
@@ -30,9 +31,6 @@
     "apps/dashboard-nuxt",
     "apps/worker",
     "apps/outbox-dispatcher",
-    "packages",
-    "scripts/migrate.ts",
-    "tests/unit/sdk-and-ssrf.test.ts",
-    "tests/jest.config.ts"
+    "packages"
   ]
 }

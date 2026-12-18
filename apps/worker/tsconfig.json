@@ -4,5 +4,10 @@
     "outDir": "dist",
     "rootDir": "src"
   },
+  "references": [
+    { "path": "../../packages/config" },
+    { "path": "../../packages/shared" },
+    { "path": "../api" }
+  ],
   "include": ["src"]
 }

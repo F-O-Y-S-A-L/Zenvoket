@@ -1,8 +1,14 @@
 import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { CryptoService } from '../../common/crypto.service.js';
+import { constantTimeEqual, CryptoService } from '../../common/crypto.service.js';
 import { ConflictError, OAuthError, OtpVerificationError } from '../../common/errors.js';
-import type { OAuthProvider, UserDoc, WorkspaceDoc, WorkspaceRole } from '../../common/types.js';
+import type {
+  OAuthProvider,
+  OAuthStatePurpose,
+  UserDoc,
+  WorkspaceDoc,
+  WorkspaceRole,
+} from '../../common/types.js';
 import { AppConfigService } from '../../config/app-config.service.js';
 import { DatabaseService } from '../../infrastructure/database/database.service.js';
 
@@ -23,34 +29,28 @@ export interface OAuthProviderExchangeAdapter {
   }): Promise<NormalizedOAuthProfile>;
 }
 
-interface PendingOAuthState {
-  provider: OAuthProvider;
-  redirectUri: string;
-  codeVerifier?: string;
-  expiresAtMs: number;
-}
-
-interface PendingOAuthExchangeTicket {
-  user: UserDoc;
-  accessToken: string;
-  refreshToken: string;
-  workspaces: Array<WorkspaceDoc & { role: WorkspaceRole }>;
-  isNewUser: boolean;
-  expiresAtMs: number;
-}
-
 const STATE_TTL_MS = 10 * 60_000;
 const EXCHANGE_TICKET_TTL_MS = 60_000;
-const MAX_PENDING_ENTRIES = 5_000;
+const REAUTH_CHALLENGE_TTL_MS = 5 * 60_000;
 
 function base64UrlSha256(input: string): string {
   return crypto.createHash('sha256').update(input).digest('base64url');
 }
 
+function normalizeExactHttpOrigin(raw: string): string | null {
+  const cleaned = raw.trim().replace(/\/+$/, '');
+  if (!cleaned || cleaned === '*' || cleaned.includes('*')) return null;
+  try {
+    const parsed = new URL(cleaned);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 @Injectable()
 export class OAuthService {
-  private pendingStates = new Map<string, PendingOAuthState>();
-  private exchangeTickets = new Map<string, PendingOAuthExchangeTicket>();
   private adapter: OAuthProviderExchangeAdapter;
 
   constructor(
@@ -74,29 +74,64 @@ export class OAuthService {
     };
   }
 
-  private resolveSafeBaseUrl(clientOrigin?: string): string {
-    const envAppUrl = (process.env.APP_URL || process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
-    if (envAppUrl) {
-      return envAppUrl;
+  isTrustedOrigin(origin: string): boolean {
+    const normalized = normalizeExactHttpOrigin(origin);
+    if (!normalized) return false;
+    return this.config.trustedOrigins.includes(normalized);
+  }
+
+  getFallbackTargetOrigin(): string {
+    const fromFrontend = normalizeExactHttpOrigin(this.config.frontendUrl);
+    if (fromFrontend && this.isTrustedOrigin(fromFrontend)) {
+      return fromFrontend;
     }
-    if (clientOrigin) {
-      try {
-        const parsed = new URL(clientOrigin);
-        const isAllowedLocal =
-          parsed.protocol === 'http:' &&
-          (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
-        const isAllowedPreview =
-          parsed.protocol === 'https:' &&
-          (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.vercel.app'));
-        const isConfiguredOrigin = this.config.corsOrigins.includes(parsed.origin);
-        if (isAllowedLocal || isAllowedPreview || isConfiguredOrigin) {
-          return parsed.origin;
-        }
-      } catch {
-        // ignore invalid clientOrigin
+    const fromApp = normalizeExactHttpOrigin(this.config.appUrl);
+    if (fromApp && this.isTrustedOrigin(fromApp)) {
+      return fromApp;
+    }
+    if (this.config.trustedOrigins.length > 0) {
+      return this.config.trustedOrigins[0];
+    }
+    return `http://localhost:${this.config.port}`;
+  }
+
+  private resolveValidatedOrigins(clientOrigin?: string): {
+    targetOrigin: string;
+    apiBaseUrl: string;
+  } {
+    let targetOrigin: string;
+    if (clientOrigin !== undefined && clientOrigin.trim() !== '') {
+      const normalized = normalizeExactHttpOrigin(clientOrigin);
+      if (!normalized || !this.isTrustedOrigin(normalized)) {
+        throw new OAuthError(
+          400,
+          'UntrustedOrigin',
+          'The provided OAuth origin is not in the configured trusted origins list.'
+        );
+      }
+      targetOrigin = normalized;
+    } else {
+      targetOrigin = this.getFallbackTargetOrigin();
+    }
+
+    const explicitApiUrl = (process.env.APP_URL || process.env.PUBLIC_URL || '')
+      .trim()
+      .replace(/\/+$/, '');
+    if (explicitApiUrl) {
+      const normalizedApi = normalizeExactHttpOrigin(explicitApiUrl);
+      if (normalizedApi) {
+        return { targetOrigin, apiBaseUrl: normalizedApi };
       }
     }
-    return this.config.appUrl;
+
+    const configuredApi = normalizeExactHttpOrigin(this.config.appUrl);
+    const defaultLocalOrigin = `http://localhost:${this.config.port}`;
+    const apiBaseUrl =
+      !explicitApiUrl && targetOrigin && (!configuredApi || configuredApi === defaultLocalOrigin)
+        ? targetOrigin
+        : configuredApi || targetOrigin;
+
+    return { targetOrigin, apiBaseUrl };
   }
 
   private createDefaultAdapter(): OAuthProviderExchangeAdapter {
@@ -185,7 +220,7 @@ export class OAuthService {
           headers: {
             'Content-Type': 'application/json',
             Accept: 'application/json',
-            'User-Agent': 'zenvoket-OAuth',
+            'User-Agent': 'Zenvoket-OAuth',
           },
           body: JSON.stringify({
             client_id: clientId,
@@ -213,7 +248,7 @@ export class OAuthService {
         const ghHeaders = {
           Authorization: `Bearer ${tokenJson.access_token}`,
           Accept: 'application/vnd.github+json',
-          'User-Agent': 'zenvoket-OAuth',
+          'User-Agent': 'Zenvoket-OAuth',
         };
         const [userRes, emailsRes] = await Promise.all([
           fetch('https://api.github.com/user', { headers: ghHeaders, signal: AbortSignal.timeout(10_000) }),
@@ -281,29 +316,7 @@ export class OAuthService {
   }
 
   resetForTesting(): void {
-    this.pendingStates.clear();
-    this.exchangeTickets.clear();
     this.adapter = this.createDefaultAdapter();
-  }
-
-  private pruneExpired(): void {
-    const now = Date.now();
-    for (const [key, value] of this.pendingStates.entries()) {
-      if (value.expiresAtMs <= now) this.pendingStates.delete(key);
-    }
-    for (const [key, value] of this.exchangeTickets.entries()) {
-      if (value.expiresAtMs <= now) this.exchangeTickets.delete(key);
-    }
-    while (this.pendingStates.size >= MAX_PENDING_ENTRIES) {
-      const oldest = this.pendingStates.keys().next().value;
-      if (!oldest) break;
-      this.pendingStates.delete(oldest);
-    }
-    while (this.exchangeTickets.size >= MAX_PENDING_ENTRIES) {
-      const oldest = this.exchangeTickets.keys().next().value;
-      if (!oldest) break;
-      this.exchangeTickets.delete(oldest);
-    }
   }
 
   getProviderAvailability(): {
@@ -324,14 +337,22 @@ export class OAuthService {
     };
   }
 
-  createAuthorizationUrl(params: { provider: OAuthProvider; clientOrigin?: string }): {
+  async createAuthorizationUrl(params: {
+    provider: OAuthProvider;
+    clientOrigin?: string;
+    purpose?: OAuthStatePurpose;
+    userId?: string;
+    stateNonce?: string;
+  }): Promise<{
     url: string;
     provider: OAuthProvider;
     redirectUri: string;
     state: string;
-  } {
-    this.pruneExpired();
+    targetOrigin: string;
+    purpose: OAuthStatePurpose;
+  }> {
     const { provider } = params;
+    const purpose: OAuthStatePurpose = params.purpose || 'login';
     const { clientId, clientSecret } = this.getProviderCredentials(provider);
     if (!clientId || !clientSecret) {
       const label = provider === 'google' ? 'Google' : 'GitHub';
@@ -343,16 +364,34 @@ export class OAuthService {
       );
     }
 
-    const baseUrl = this.resolveSafeBaseUrl(params.clientOrigin);
-    const redirectUri = `${baseUrl}/api/v1/auth/oauth/${provider}/callback`;
-    const state = crypto.randomBytes(32).toString('base64url');
-    const codeVerifier = provider === 'google' ? crypto.randomBytes(32).toString('base64url') : undefined;
+    if (purpose === 'delete_reauth') {
+      if (!params.userId) {
+        throw new OAuthError(401, 'Unauthorized', 'Authenticated user required for re-authentication.');
+      }
+      const user = await this.db.findUserById(params.userId);
+      if (!user || user.deletionStatus === 'deleting' || this.db.isUserRevokedOrDeleting(user.id)) {
+        throw new OAuthError(401, 'Unauthorized', 'User account is not active.');
+      }
+    }
 
-    this.pendingStates.set(state, {
+    const { targetOrigin, apiBaseUrl } = this.resolveValidatedOrigins(params.clientOrigin);
+    const redirectUri = `${apiBaseUrl}/api/v1/auth/oauth/${provider}/callback`;
+    const state = crypto.randomBytes(32).toString('base64url');
+    const stateHash = this.cryptoService.hashOpaqueToken(state);
+    const codeVerifier = provider === 'google' ? crypto.randomBytes(32).toString('base64url') : null;
+    const nonceHash = params.stateNonce ? this.cryptoService.hashOpaqueToken(params.stateNonce) : null;
+    const expiresAt = new Date(Date.now() + STATE_TTL_MS).toISOString();
+
+    await this.db.createOAuthState({
+      stateHash,
       provider,
+      purpose,
+      userId: params.userId || null,
       redirectUri,
+      targetOrigin,
       codeVerifier,
-      expiresAtMs: Date.now() + STATE_TTL_MS,
+      nonceHash,
+      expiresAt,
     });
 
     if (provider === 'google') {
@@ -372,6 +411,8 @@ export class OAuthService {
         provider,
         redirectUri,
         state,
+        targetOrigin,
+        purpose,
       };
     }
 
@@ -386,6 +427,8 @@ export class OAuthService {
       provider,
       redirectUri,
       state,
+      targetOrigin,
+      purpose,
     };
   }
 
@@ -395,58 +438,154 @@ export class OAuthService {
     state?: string;
     providerError?: string;
     providerErrorDescription?: string;
+    stateNonceCookie?: string;
     userAgent: string;
     ipAddress: string;
     correlationId: string;
   }): Promise<{
+    purpose: OAuthStatePurpose;
+    targetOrigin: string;
     exchangeCode: string;
-    refreshToken: string;
+    refreshToken?: string;
     user: UserDoc;
-    workspaces: Array<WorkspaceDoc & { role: WorkspaceRole }>;
+    workspaces?: Array<WorkspaceDoc & { role: WorkspaceRole }>;
     isNewUser: boolean;
   }> {
-    this.pruneExpired();
+    const stateRecord = params.state
+      ? await this.db.consumeOAuthState(
+          this.cryptoService.hashOpaqueToken(params.state),
+          params.provider
+        )
+      : null;
+    const safeTargetOrigin =
+      stateRecord && this.isTrustedOrigin(stateRecord.targetOrigin)
+        ? stateRecord.targetOrigin
+        : this.getFallbackTargetOrigin();
 
     if (params.providerError) {
       const desc =
         params.providerError === 'access_denied'
           ? 'Sign-in was cancelled before authorization completed.'
           : params.providerErrorDescription || 'OAuth authorization was declined by the provider.';
-      throw new OAuthError(400, 'OAuthAccessDenied', desc);
+      throw new OAuthError(400, 'OAuthAccessDenied', desc, safeTargetOrigin);
     }
 
     if (!params.state || !params.code) {
-      throw new OAuthError(400, 'InvalidOAuthCallback', 'Missing authorization code or state parameter.');
-    }
-
-    const stateRecord = this.pendingStates.get(params.state);
-    this.pendingStates.delete(params.state);
-
-    if (
-      !stateRecord ||
-      stateRecord.expiresAtMs <= Date.now() ||
-      stateRecord.provider !== params.provider
-    ) {
       throw new OAuthError(
         400,
-        'InvalidOAuthState',
-        'OAuth session expired or invalid. Please start sign-in again.'
+        'InvalidOAuthCallback',
+        'Missing authorization code or state parameter.',
+        safeTargetOrigin
       );
     }
 
-    const profile = await this.adapter.exchangeCodeForProfile({
-      provider: params.provider,
-      code: params.code,
-      redirectUri: stateRecord.redirectUri,
-      codeVerifier: stateRecord.codeVerifier,
-    });
+    if (!stateRecord) {
+      throw new OAuthError(
+        400,
+        'InvalidOAuthState',
+        'OAuth session expired or invalid. Please start sign-in again.',
+        safeTargetOrigin
+      );
+    }
+
+    if (params.stateNonceCookie) {
+      const incomingNonceHash = this.cryptoService.hashOpaqueToken(params.stateNonceCookie);
+      if (!stateRecord.nonceHash || !constantTimeEqual(incomingNonceHash, stateRecord.nonceHash)) {
+        throw new OAuthError(
+          400,
+          'InvalidOAuthState',
+          'OAuth browser session verification failed. Please try again.',
+          safeTargetOrigin
+        );
+      }
+    }
+
+    let profile: NormalizedOAuthProfile;
+    try {
+      profile = await this.adapter.exchangeCodeForProfile({
+        provider: params.provider,
+        code: params.code,
+        redirectUri: stateRecord.redirectUri,
+        codeVerifier: stateRecord.codeVerifier || undefined,
+      });
+    } catch (err) {
+      if (err instanceof OAuthError && !err.targetOrigin) {
+        throw new OAuthError(err.statusCode, err.code, err.message, safeTargetOrigin);
+      }
+      throw err;
+    }
 
     if (!profile.emailVerified) {
       throw new OAuthError(
         400,
         'UnverifiedEmail',
-        'Your OAuth provider account email address must be verified to sign in.'
+        'Your OAuth provider account email address must be verified to sign in.',
+        safeTargetOrigin
       );
+    }
+
+    if (stateRecord.purpose === 'delete_reauth') {
+      if (!stateRecord.userId) {
+        throw new OAuthError(
+          400,
+          'InvalidOAuthState',
+          'Missing user context for OAuth re-authentication.',
+          safeTargetOrigin
+        );
+      }
+      const user = await this.db.findUserById(stateRecord.userId);
+      if (!user || user.deletionStatus === 'deleting' || this.db.isUserRevokedOrDeleting(user.id)) {
+        throw new OAuthError(401, 'Unauthorized', 'User account is no longer active.', safeTargetOrigin);
+      }
+
+      const linkedIdentities = (user.oauthProviders || []).filter(
+        (p) => p.provider === params.provider
+      );
+      if (linkedIdentities.length > 0) {
+        const matchesLinked = linkedIdentities.some(
+          (p) => p.providerUserId === profile.providerUserId
+        );
+        if (!matchesLinked) {
+          throw new OAuthError(
+            403,
+            'OAuthIdentityMismatch',
+            'Re-authentication must be completed using the OAuth account linked to your profile.',
+            safeTargetOrigin
+          );
+        }
+      } else if (profile.email.toLowerCase().trim() !== user.email.toLowerCase().trim()) {
+        throw new OAuthError(
+          403,
+          'OAuthIdentityMismatch',
+          'The verified OAuth email does not match your Zenvoket account.',
+          safeTargetOrigin
+        );
+      }
+
+      const exchangeCode = crypto.randomBytes(24).toString('base64url');
+      await this.db.createOAuthExchangeTicket({
+        ticketHash: this.cryptoService.hashOpaqueToken(exchangeCode),
+        purpose: 'delete_reauth',
+        provider: params.provider,
+        userId: user.id,
+        accessToken: null,
+        refreshToken: null,
+        isNewUser: false,
+        expiresAt: new Date(Date.now() + EXCHANGE_TICKET_TTL_MS).toISOString(),
+      });
+
+      this.config.logger.info(
+        { provider: params.provider, purpose: 'delete_reauth', correlationId: params.correlationId },
+        'OAuth re-authentication completed'
+      );
+
+      return {
+        purpose: 'delete_reauth',
+        targetOrigin: safeTargetOrigin,
+        exchangeCode,
+        user,
+        isNewUser: false,
+      };
     }
 
     let accountResult: Awaited<ReturnType<DatabaseService['findOrCreateOAuthUser']>>;
@@ -454,10 +593,10 @@ export class OAuthService {
       accountResult = await this.db.findOrCreateOAuthUser(profile);
     } catch (err) {
       if (err instanceof ConflictError) {
-        throw new OAuthError(409, 'OAuthAccountConflict', err.message);
+        throw new OAuthError(409, 'OAuthAccountConflict', err.message, safeTargetOrigin);
       }
       if (err instanceof OtpVerificationError) {
-        throw new OAuthError(err.statusCode, err.code, err.message);
+        throw new OAuthError(err.statusCode, err.code, err.message, safeTargetOrigin);
       }
       throw err;
     }
@@ -497,13 +636,15 @@ export class OAuthService {
     });
 
     const exchangeCode = crypto.randomBytes(24).toString('base64url');
-    this.exchangeTickets.set(exchangeCode, {
-      user,
+    await this.db.createOAuthExchangeTicket({
+      ticketHash: this.cryptoService.hashOpaqueToken(exchangeCode),
+      purpose: 'login',
+      provider: params.provider,
+      userId: user.id,
       accessToken,
       refreshToken,
-      workspaces,
       isNewUser,
-      expiresAtMs: Date.now() + EXCHANGE_TICKET_TTL_MS,
+      expiresAt: new Date(Date.now() + EXCHANGE_TICKET_TTL_MS).toISOString(),
     });
 
     this.config.logger.info(
@@ -512,6 +653,8 @@ export class OAuthService {
     );
 
     return {
+      purpose: 'login',
+      targetOrigin: safeTargetOrigin,
       exchangeCode,
       refreshToken,
       user,
@@ -527,6 +670,8 @@ export class OAuthService {
       name: string;
       emailVerified: boolean;
       emailVerifiedAt?: string | null;
+      hasPassword: boolean;
+      oauthProviders: Array<{ provider: OAuthProvider; linkedAt: string }>;
       createdAt: string;
     };
     accessToken: string;
@@ -535,21 +680,27 @@ export class OAuthService {
     workspaces: Array<WorkspaceDoc & { role: WorkspaceRole }>;
     isNewUser: boolean;
   }> {
-    this.pruneExpired();
-    const ticket = this.exchangeTickets.get(exchangeCode);
-    this.exchangeTickets.delete(exchangeCode);
+    const ticket = await this.db.consumeOAuthExchangeTicket(
+      this.cryptoService.hashOpaqueToken(exchangeCode),
+      'login'
+    );
 
-    if (!ticket || ticket.expiresAtMs <= Date.now()) {
+    if (!ticket || !ticket.accessToken || !ticket.refreshToken) {
       throw new OAuthError(401, 'InvalidOAuthExchange', 'OAuth sign-in ticket is invalid or expired.');
     }
 
-    const activeUser = await this.db.findUserById(ticket.user.id);
+    const activeUser = await this.db.findUserById(ticket.userId);
     if (
       !activeUser ||
       activeUser.deletionStatus === 'deleting' ||
       this.db.isUserRevokedOrDeleting(activeUser.id)
     ) {
       throw new OAuthError(401, 'Unauthorized', 'User account is no longer active.');
+    }
+
+    const workspaces = await this.db.listWorkspacesForUser(activeUser.id);
+    if (workspaces.length === 0) {
+      throw new OAuthError(401, 'Unauthorized', 'No active workspaces found for user.');
     }
 
     return {
@@ -559,13 +710,64 @@ export class OAuthService {
         name: activeUser.name,
         emailVerified: activeUser.emailVerified,
         emailVerifiedAt: activeUser.emailVerifiedAt,
+        hasPassword: !activeUser.passwordHash.startsWith('!'),
+        oauthProviders: (activeUser.oauthProviders || []).map((p) => ({
+          provider: p.provider,
+          linkedAt: p.linkedAt,
+        })),
         createdAt: activeUser.createdAt,
       },
       accessToken: ticket.accessToken,
       refreshToken: ticket.refreshToken,
-      defaultWorkspace: ticket.workspaces[0],
-      workspaces: ticket.workspaces,
+      defaultWorkspace: workspaces[0],
+      workspaces,
       isNewUser: ticket.isNewUser,
+    };
+  }
+
+  async consumeReauthExchangeCode(
+    exchangeCode: string,
+    expectedUserId: string
+  ): Promise<{
+    reauthToken: string;
+    provider: OAuthProvider;
+    expiresAt: string;
+  }> {
+    const ticket = await this.db.consumeOAuthExchangeTicket(
+      this.cryptoService.hashOpaqueToken(exchangeCode),
+      'delete_reauth'
+    );
+
+    if (!ticket || ticket.userId !== expectedUserId) {
+      throw new OAuthError(
+        401,
+        'InvalidOAuthExchange',
+        'OAuth re-authentication ticket is invalid or expired.'
+      );
+    }
+
+    const activeUser = await this.db.findUserById(expectedUserId);
+    if (
+      !activeUser ||
+      activeUser.deletionStatus === 'deleting' ||
+      this.db.isUserRevokedOrDeleting(activeUser.id)
+    ) {
+      throw new OAuthError(401, 'Unauthorized', 'User account is no longer active.');
+    }
+
+    const reauthToken = crypto.randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + REAUTH_CHALLENGE_TTL_MS).toISOString();
+    await this.db.createAccountDeletionOAuthReauthChallenge({
+      userId: expectedUserId,
+      provider: ticket.provider,
+      secretHash: this.cryptoService.hashOpaqueToken(reauthToken),
+      expiresAt,
+    });
+
+    return {
+      reauthToken,
+      provider: ticket.provider,
+      expiresAt,
     };
   }
 }

@@ -2,13 +2,16 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import {defineConfig} from 'vite';
+
+const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig(() => {
   return {
-    root: path.resolve(__dirname, 'apps/dashboard-react'),
+    root: path.resolve(rootDir, 'apps/dashboard-react'),
     build: {
-      outDir: path.resolve(__dirname, 'dist'),
+      outDir: path.resolve(rootDir, 'dist'),
       emptyOutDir: true,
     },
     plugins: [
@@ -24,8 +27,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'apps/dashboard-react/src/assets');
+          const distDir = path.resolve(rootDir, 'dist');
+          const srcAssets = path.resolve(rootDir, 'apps/dashboard-react/src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -35,7 +38,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, 'apps/dashboard-react'),
+        '@': path.resolve(rootDir, 'apps/dashboard-react'),
       },
     },
     server: {

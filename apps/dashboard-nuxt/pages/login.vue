@@ -5,9 +5,9 @@
         <h1 class="text-xl font-bold text-white">
           {{
             mode === 'login'
-              ? 'Sign in to zenvoket'
+              ? 'Sign in to Zenvoket'
               : mode === 'register'
-                ? 'Create zenvoket Account'
+                ? 'Create Zenvoket Account'
                 : 'Verify Your Email'
           }}
         </h1>
@@ -181,6 +181,9 @@
 </template>
 
 <script setup lang="ts">
+import { usezenvoketApi } from "../composables/useApi";
+import { ref, watch, onMounted } from "vue";
+import { useAuthStore } from "../stores/auth";
 definePageMeta({ layout: false });
 
 type OAuthProvider = 'google' | 'github';
@@ -215,6 +218,7 @@ const lastAttemptedOtp = ref<string | null>(null);
 
 let ticker: ReturnType<typeof setInterval> | null = null;
 let popupWatcher: ReturnType<typeof setInterval> | null = null;
+let oauthPopup: Window | null = null;
 let oauthCompleted = false;
 
 function extractErrorMessage(err: unknown, fallback: string): string {
@@ -233,24 +237,21 @@ function extractErrorMessage(err: unknown, fallback: string): string {
 function isAllowedOAuthOrigin(origin: string): boolean {
   if (origin === window.location.origin) return true;
   try {
+    const normalized = new URL(origin).origin;
     const apiBase = String(runtimeConfig.public.apiBase || '');
     if (apiBase.startsWith('http://') || apiBase.startsWith('https://')) {
-      if (new URL(apiBase).origin === origin) return true;
+      if (new URL(apiBase).origin === normalized) return true;
     }
-    const parsed = new URL(origin);
-    if (
-      parsed.protocol === 'https:' &&
-      (parsed.hostname.endsWith('.run.app') || parsed.hostname.endsWith('.vercel.app'))
-    ) {
-      return true;
-    }
-    if (parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
-      return true;
-    }
+    const configuredTrusted = String(
+      (runtimeConfig.public as Record<string, unknown>).trustedOAuthOrigins || ''
+    )
+      .split(',')
+      .map((entry) => entry.trim().replace(/\/+$/, ''))
+      .filter((entry) => Boolean(entry) && !entry.includes('*'));
+    return configuredTrusted.includes(normalized);
   } catch {
     return false;
   }
-  return false;
 }
 
 function stopPopupWatcher() {
@@ -288,10 +289,12 @@ async function completeOAuthExchange(exchangeCode: string) {
   }
 }
 
-function onOAuthMessage(event: MessageEvent<OAuthPostMessage>) {
+function onOAuthMessage(event: MessageEvent<OAuthPostMessage & { purpose?: string }>) {
   if (!isAllowedOAuthOrigin(event.origin)) return;
+  if (oauthPopup && event.source !== oauthPopup) return;
   const payload = event.data;
-  if (!payload || payload.type !== 'zenvoket_OAUTH_RESULT') return;
+  if (!payload || payload.type !== 'Zenvoket_OAUTH_RESULT') return;
+  if (payload.purpose === 'delete_reauth') return;
 
   oauthCompleted = true;
   stopPopupWatcher();
@@ -315,6 +318,7 @@ async function startOAuth(provider: OAuthProvider) {
     'zenvoket_oauth',
     'width=520,height=640,scrollbars=yes,resizable=yes'
   );
+  oauthPopup = popup;
   if (!popup) {
     oauthBusy.value = null;
     error.value = 'Popup was blocked by your browser. Please allow popups and try again.';

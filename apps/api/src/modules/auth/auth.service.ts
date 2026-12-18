@@ -117,6 +117,11 @@ export class AuthService {
         name: user.name,
         emailVerified: user.emailVerified,
         emailVerifiedAt: user.emailVerifiedAt,
+        hasPassword: !user.passwordHash.startsWith('!'),
+        oauthProviders: (user.oauthProviders || []).map((p) => ({
+          provider: p.provider,
+          linkedAt: p.linkedAt,
+        })),
         createdAt: user.createdAt,
       },
       accessToken,
@@ -210,6 +215,11 @@ export class AuthService {
         email: user.email,
         name: user.name,
         emailVerified: user.emailVerified,
+        hasPassword: !user.passwordHash.startsWith('!'),
+        oauthProviders: (user.oauthProviders || []).map((p) => ({
+          provider: p.provider,
+          linkedAt: p.linkedAt,
+        })),
         createdAt: user.createdAt,
       },
       accessToken,
@@ -398,19 +408,8 @@ export class AuthService {
 
     if (clientOrigin) {
       const parsedOrigin = normalizeValidUrl(clientOrigin.trim());
-      if (parsedOrigin) {
-        const urlObj = new URL(parsedOrigin);
-        const isConfiguredOrigin = this.config.corsOrigins.includes(parsedOrigin);
-        const isAllowedLocal =
-          !this.config.isProd &&
-          urlObj.protocol === 'http:' &&
-          (urlObj.hostname === 'localhost' || urlObj.hostname === '127.0.0.1');
-        const isAllowedPreview =
-          urlObj.protocol === 'https:' &&
-          (urlObj.hostname.endsWith('.run.app') || urlObj.hostname.endsWith('.vercel.app'));
-        if (isConfiguredOrigin || isAllowedLocal || isAllowedPreview) {
-          return parsedOrigin;
-        }
+      if (parsedOrigin && this.config.trustedOrigins.includes(parsedOrigin)) {
+        return parsedOrigin;
       }
     }
 

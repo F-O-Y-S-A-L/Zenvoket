@@ -4,8 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NestFactory } from '@nestjs/core';
 import express, { type Request, type Response } from 'express';
+import { loadConfig } from '@zenvoket/config';
 import { attachApiNotFoundFallback, configureNestApp } from './app.bootstrap.js';
 import { AppModule } from './app.module.js';
+import { bootstrapHeadlessRoleProcess } from './index.js';
 import { DatabaseService } from './infrastructure/database/database.service.js';
 import { DeliveryEngineService } from './infrastructure/queues/delivery-engine.service.js';
 import { AccountDeletionService } from './modules/auth/account-deletion.service.js';
@@ -23,6 +25,19 @@ interface ViteModuleLike {
 }
 
 async function bootstrap(): Promise<void> {
+  const preConfig = loadConfig(process.env);
+  if (!preConfig.enableHttp) {
+    const headlessRole: 'worker' | 'outbox' =
+      preConfig.serviceRole === 'outbox' || (preConfig.enableOutbox && !preConfig.enableWorker)
+        ? 'outbox'
+        : 'worker';
+    await bootstrapHeadlessRoleProcess({
+      role: headlessRole,
+      forceRoleEnv: false,
+    });
+    return;
+  }
+
   const app = await NestFactory.create(AppModule, {
     bodyParser: false,
     logger: ['error', 'warn'],
@@ -85,11 +100,16 @@ async function bootstrap(): Promise<void> {
   config.logger.info(
     {
       port: config.port,
+      role: config.serviceRole,
+      rolesActive: {
+        http: config.enableHttp,
+        worker: deliveryEngine.isWorkerActive(),
+        outbox: deliveryEngine.isOutboxActive(),
+      },
       serveFrontend: config.serveFrontend,
       store: db.getRuntimeInfo(),
-      bullmq: deliveryEngine.isUsingBullMq(),
     },
-    'zenvoket NestJS server listening'
+    'Zenvoket NestJS server listening'
   );
 
   let closing = false;
@@ -108,7 +128,7 @@ async function bootstrap(): Promise<void> {
         await viteServer.close().catch(() => undefined);
       }
       await app.close();
-      config.logger.info('zenvoket NestJS shutdown complete');
+      config.logger.info('Zenvoket NestJS shutdown complete');
       process.exit(0);
     } catch (err) {
       config.logger.error({ err: (err as Error).message }, 'Error during NestJS shutdown');
@@ -121,6 +141,6 @@ async function bootstrap(): Promise<void> {
 }
 
 bootstrap().catch((err) => {
-  console.error('Failed to start zenvoket NestJS server:', (err as Error).message);
+  console.error('Failed to start Zenvoket NestJS server:', (err as Error).message);
   process.exit(1);
 });

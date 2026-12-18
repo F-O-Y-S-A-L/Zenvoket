@@ -13,6 +13,7 @@ import {
 } from '../../common/guards/auth.guards.js';
 import { parseOptionalIsoParam, parsePositiveLimitParam } from '../../common/http-helpers.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
+import { RealtimeBusService, type WorkspaceRealtimeMessage } from '../../common/realtime-bus.service.js';
 import type {
   AuthContext,
   RequestWithContext,
@@ -26,7 +27,8 @@ import { EventsService } from './events.service.js';
 export class EventsController {
   constructor(
     @Inject(EventsService) private readonly eventsService: EventsService,
-    @Inject(RateLimiterService) private readonly rateLimiter: RateLimiterService
+    @Inject(RateLimiterService) private readonly rateLimiter: RateLimiterService,
+    @Inject(RealtimeBusService) private readonly realtimeBus: RealtimeBusService
   ) {}
 
   @Post()
@@ -52,6 +54,60 @@ export class EventsController {
     const outcome = await this.eventsService.ingestEvent(access.workspaceId, dto, idempotencyKey);
     res.status(outcome.deduplicated ? 200 : 201);
     return outcome.payload;
+  }
+
+  @Get('stream')
+  @UseGuards(UserAuthGuard, WorkspaceAccessGuard)
+  @MinWorkspaceRole('Viewer')
+  streamWorkspaceEvents(
+    @Req() req: RequestWithContext,
+    @Res() res: Response,
+    @CurrentAuth() auth: AuthContext,
+    @CurrentWorkspaceAccess() access: WorkspaceAccessContext
+  ): void {
+    res.status(200);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const writeSse = (eventName: string, data: unknown) => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+
+    writeSse('connected', {
+      workspaceId: access.workspaceId,
+      timestamp: new Date().toISOString(),
+    });
+
+    const unsubscribe = this.realtimeBus.subscribeWorkspace(
+      access.workspaceId,
+      (msg: WorkspaceRealtimeMessage) => {
+        if (msg.kind === 'notification.created' && msg.userId !== auth.user?.id) {
+          return;
+        }
+        writeSse(msg.kind, msg);
+      }
+    );
+
+    const heartbeat = setInterval(() => {
+      if (res.writableEnded || res.destroyed) return;
+      res.write(`: heartbeat ${Date.now()}\n\n`);
+    }, 15_000);
+    heartbeat.unref();
+
+    const cleanup = () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      if (!res.writableEnded) {
+        res.end();
+      }
+    };
+
+    req.on('close', cleanup);
+    res.on('close', cleanup);
   }
 
   @Get()

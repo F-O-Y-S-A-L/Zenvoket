@@ -10,19 +10,63 @@ on:
         options: [staging, production]
 
 jobs:
+  pre_deploy_verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - run: npm ci
+      - run: npm run clean && npm run lint && npm run typecheck
+      - run: npm run test:unit && npm run test:e2e
+      - run: npm run build:monorepo
+      - run: docker compose config -q
+
   deploy:
+    needs: [pre_deploy_verify]
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment }}
     steps:
       - uses: actions/checkout@v4
-      - name: Verify Docker Compose configuration
-        run: docker compose config -q
-      - name: Deploy over SSH with health verification
+
+      - name: Validate Deployment Secrets
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          DEPLOY_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
         run: |
-          echo "Deploying verified build to ${{ inputs.environment }}..."
-          # Configured with secrets.DEPLOY_SSH_KEY in target environment
-          # ssh -i key $DEPLOY_USER@$DEPLOY_HOST "cd /opt/zenvoket && docker compose pull && docker compose up -d && curl -fsS http://localhost/api/v1/health/ready"
+          if [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ] || [ -z "$DEPLOY_SSH_KEY" ]; then
+            echo "Missing required secrets: DEPLOY_HOST, DEPLOY_USER, DEPLOY_SSH_KEY"
+            exit 1
+          fi
+
+      - name: Deploy Verified Stack & Run Migrations + Readiness Gate
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          TARGET_ENV: ${{ inputs.environment }}
+        run: |
+          umask 077
+          printf '%s\n' "$DEPLOY_SSH_KEY" > /tmp/deploy_key
+          ssh -i /tmp/deploy_key -o StrictHostKeyChecking=accept-new "$DEPLOY_USER@$DEPLOY_HOST" "
+            set -euo pipefail
+            cd /opt/zenvoket
+            git fetch origin main && git checkout main && git pull --ff-only origin main
+            docker compose build
+            docker compose up -d mongodb mongo-init
+            docker compose run --rm migrate
+            docker compose up -d api outbox-dispatcher worker dashboard nginx
+            for i in \$(seq 1 30); do
+              if curl -fsS http://127.0.0.1/api/v1/health/ready; then
+                echo 'Deployment healthy on' '$TARGET_ENV'
+                exit 0
+              fi
+              sleep 2
+            done
+            echo 'Readiness check failed after deployment'
+            exit 1
+          "
+          rm -f /tmp/deploy_key

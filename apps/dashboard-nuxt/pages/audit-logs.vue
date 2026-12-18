@@ -33,6 +33,9 @@
 </template>
 
 <script setup lang="ts">
+import { usezenvoketApi } from "../composables/useApi";
+import { useAuthStore } from "../stores/auth";
+import { ref, watch, onMounted } from "vue";
 interface AuditRow {
   id: string;
   action: string;

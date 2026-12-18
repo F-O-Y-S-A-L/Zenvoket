@@ -12,6 +12,8 @@ import { AuthModule } from './modules/auth/auth.module.js';
 import { DeliveriesModule } from './modules/deliveries/deliveries.module.js';
 import { EndpointsModule } from './modules/endpoints/endpoints.module.js';
 import { EventsModule } from './modules/events/events.module.js';
+import { LocalAgentModule } from './modules/local-agent/local-agent.module.js';
+import { NotificationsModule } from './modules/notifications/notifications.module.js';
 import { OAuthModule } from './modules/oauth/oauth.module.js';
 import { SystemModule } from './modules/system/system.module.js';
 import { TestReceiverModule } from './modules/test-receiver/test-receiver.module.js';
@@ -24,6 +26,7 @@ import { WorkspacesModule } from './modules/workspaces/workspaces.module.js';
     DatabaseModule,
     RateLimitModule,
     MailModule,
+    NotificationsModule,
     QueuesModule,
     HealthModule,
     AuthModule,
@@ -34,6 +37,7 @@ import { WorkspacesModule } from './modules/workspaces/workspaces.module.js';
     DeliveriesModule,
     AnalyticsModule,
     TestReceiverModule,
+    LocalAgentModule,
     SystemModule,
   ],
 })

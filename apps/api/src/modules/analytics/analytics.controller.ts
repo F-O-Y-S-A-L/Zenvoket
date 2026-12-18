@@ -50,13 +50,15 @@ export class AnalyticsController {
     @CurrentWorkspaceAccess() access: WorkspaceAccessContext,
     @Query('from') from?: unknown,
     @Query('to') to?: unknown,
-    @Query('endpointId') endpointId?: string
+    @Query('endpointId') endpointId?: string,
+    @Query('eventType') eventType?: string
   ) {
     return this.analyticsService.getDeliveriesAnalytics({
       workspaceId: access.workspaceId,
       fromIso: parseOptionalIsoParam(from, 'from'),
       toIso: parseOptionalIsoParam(to, 'to'),
       endpointId: typeof endpointId === 'string' ? endpointId : undefined,
+      eventType: typeof eventType === 'string' ? eventType : undefined,
     });
   }
 }

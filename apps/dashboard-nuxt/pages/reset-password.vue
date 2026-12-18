@@ -101,6 +101,8 @@
 </template>
 
 <script setup lang="ts">
+import { usezenvoketApi } from "../composables/useApi";
+import { ref, watch, onMounted } from "vue";
 definePageMeta({ layout: false });
 
 const api = usezenvoketApi();

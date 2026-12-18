@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import request from 'supertest';
 
 process.env.NODE_ENV = 'test';
-process.env.zenvoket_DISABLE_DISK_STORE = 'true';
+process.env.ZENVOKET_DISABLE_DISK_STORE = 'true';
 process.env.WEBHOOK_MAX_ATTEMPTS = '2';
 
 import {
@@ -13,6 +13,7 @@ import {
   clearCapturedEmailsForTesting,
   getCapturedEmailsForTesting,
 } from '../../apps/api/src/infrastructure/mail/email.service.ts';
+import { ZenvoketClient, ZenvoketApiError } from '../../packages/sdk-node/src/index.ts';
 
 async function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
@@ -63,7 +64,7 @@ async function registerAndVerifyUser(
     .expect(201);
 }
 
-describe('zenvoket Full End-to-End Platform Verification', () => {
+describe('Zenvoket Full End-to-End Platform Verification', () => {
   let nest: NestTestingHandle;
   let app: NestTestingHandle['httpApp'];
   let store: NestTestingHandle['db'];
@@ -338,20 +339,37 @@ describe('zenvoket Full End-to-End Platform Verification', () => {
       .send({ type: 'order.created', data: { ok: true } })
       .expect(401);
 
-    // 8. Verify ZIP bundle export endpoint returns a real non-empty ZIP buffer
-    const zipRes = await request(app)
+    // 8. Verify ZIP bundle export endpoint is disabled by default even for authenticated tenants
+    await request(app)
       .get('/api/v1/system/export-zip')
-      .buffer(true)
-      .parse((res, cb) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (c: Buffer) => chunks.push(c));
-        res.on('end', () => cb(null, Buffer.concat(chunks)));
-      })
-      .expect(200);
-    expect(zipRes.headers['content-type']).toContain('application/zip');
-    expect(Buffer.isBuffer(zipRes.body)).toBe(true);
-    expect(zipRes.body.length).toBeGreaterThan(10000);
-    expect(zipRes.body.subarray(0, 2).toString('utf8')).toBe('PK');
+      .set('Authorization', `Bearer ${token}`)
+      .expect(403);
+
+    const prevEnableExport = process.env.ENABLE_SOURCE_EXPORT;
+    const prevExportToken = process.env.SOURCE_EXPORT_TOKEN;
+    process.env.ENABLE_SOURCE_EXPORT = 'true';
+    process.env.SOURCE_EXPORT_TOKEN = 'dev-export-secret-token-1234';
+    try {
+      const zipRes = await request(app)
+        .get('/api/v1/system/export-zip')
+        .set('X-Source-Export-Token', 'dev-export-secret-token-1234')
+        .buffer(true)
+        .parse((res, cb) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => cb(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      expect(zipRes.headers['content-type']).toContain('application/zip');
+      expect(Buffer.isBuffer(zipRes.body)).toBe(true);
+      expect(zipRes.body.length).toBeGreaterThan(10000);
+      expect(zipRes.body.subarray(0, 2).toString('utf8')).toBe('PK');
+    } finally {
+      if (prevEnableExport === undefined) delete process.env.ENABLE_SOURCE_EXPORT;
+      else process.env.ENABLE_SOURCE_EXPORT = prevEnableExport;
+      if (prevExportToken === undefined) delete process.env.SOURCE_EXPORT_TOKEN;
+      else process.env.SOURCE_EXPORT_TOKEN = prevExportToken;
+    }
   });
 
   it('enforces RBAC roles, delivery cancellation, and auth rate limiting', async () => {
@@ -504,25 +522,37 @@ describe('zenvoket Full End-to-End Platform Verification', () => {
     await request(app)
       .post('/api/v1/auth/logout')
       .set('Cookie', ['hr_refresh_token=fake-cookie-token'])
-      .set('X-Requested-With', 'zenvoket')
+      .set('X-Requested-With', 'Zenvoket')
       .expect(200);
 
-    // ZIP export archive excludes .env, private keys, and internal git/runtime stores
+    // ZIP export archive (when explicitly enabled in dev) excludes .env, private keys, and internal git/runtime stores
     const JSZip = (await import('jszip')).default;
-    const exportRes = await request(app)
-      .get('/api/v1/system/export-zip')
-      .buffer(true)
-      .parse((res, cb) => {
-        const chunks: Buffer[] = [];
-        res.on('data', (c: Buffer) => chunks.push(c));
-        res.on('end', () => cb(null, Buffer.concat(chunks)));
-      })
-      .expect(200);
-    const archive = await JSZip.loadAsync(exportRes.body);
-    const archiveNames = Object.keys(archive.files);
-    expect(archiveNames.some((n) => /(^|\/)\.env($|\.)/.test(n) && !n.endsWith('.env.example'))).toBe(false);
-    expect(archiveNames.some((n) => /(^|\/)\.zenvoket/.test(n))).toBe(false);
-    expect(archiveNames.some((n) => n.endsWith('package.json'))).toBe(true);
+    const prevEnableExport = process.env.ENABLE_SOURCE_EXPORT;
+    const prevExportToken = process.env.SOURCE_EXPORT_TOKEN;
+    process.env.ENABLE_SOURCE_EXPORT = 'true';
+    process.env.SOURCE_EXPORT_TOKEN = 'dev-export-secret-token-5678';
+    try {
+      const exportRes = await request(app)
+        .get('/api/v1/system/export-zip')
+        .set('X-Source-Export-Token', 'dev-export-secret-token-5678')
+        .buffer(true)
+        .parse((res, cb) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => cb(null, Buffer.concat(chunks)));
+        })
+        .expect(200);
+      const archive = await JSZip.loadAsync(exportRes.body);
+      const archiveNames = Object.keys(archive.files);
+      expect(archiveNames.some((n) => /(^|\/)\.env($|\.)/.test(n) && !n.endsWith('.env.example'))).toBe(false);
+      expect(archiveNames.some((n) => /(^|\/)\.Zenvoket/.test(n))).toBe(false);
+      expect(archiveNames.some((n) => n.endsWith('package.json'))).toBe(true);
+    } finally {
+      if (prevEnableExport === undefined) delete process.env.ENABLE_SOURCE_EXPORT;
+      else process.env.ENABLE_SOURCE_EXPORT = prevEnableExport;
+      if (prevExportToken === undefined) delete process.env.SOURCE_EXPORT_TOKEN;
+      else process.env.SOURCE_EXPORT_TOKEN = prevExportToken;
+    }
   });
 
   it('enforces mandatory 6-digit OTP rules: no pre-verify user, hashed storage, 5-attempt lock, 60s resend cooldown, old OTP invalidation, reuse block, and 10m expiry cleanup', async () => {
@@ -559,7 +589,7 @@ describe('zenvoket Full End-to-End Platform Verification', () => {
     expect(JSON.stringify(initRes.body)).not.toContain(firstOtp);
 
     const sentMail = getCapturedEmailsForTesting(targetEmail)[0];
-    expect(sentMail.html).toContain('zenvoket');
+    expect(sentMail.html).toContain('Zenvoket');
     expect(sentMail.html).toContain('10 minutes');
     expect(sentMail.html).toContain('Do not share this code');
 
@@ -731,5 +761,83 @@ describe('zenvoket Full End-to-End Platform Verification', () => {
       .expect(200);
     expect(wsListRes.body.items).toHaveLength(1);
     expect(wsListRes.body.items[0].id).toBe(winner.body.defaultWorkspace.id);
+  });
+
+  it('ingests events, handles idempotent 201/200/409 semantics, and propagates matched endpoint counts via ZenvoketClient', async () => {
+    const authRes = await registerAndVerifyUser(app, {
+      name: 'SDK Integrator',
+      email: 'sdk-e2e@example.com',
+      password: 'Password123',
+    });
+    const accessToken = authRes.body.accessToken as string;
+    const workspaceId = authRes.body.defaultWorkspace.id as string;
+
+    const keyRes = await request(app)
+      .post('/api/v1/api-keys')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .set('X-Workspace-Id', workspaceId)
+      .send({ name: 'SDK Test Key', scopes: ['events:write'] })
+      .expect(201);
+    const apiKey = keyRes.body.rawKey as string;
+
+    await request(app)
+      .post('/api/v1/endpoints')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .set('X-Workspace-Id', workspaceId)
+      .send({
+        description: 'Order Receiver',
+        subscribedEventTypes: ['order.*'],
+        isBuiltInTestReceiver: true,
+      })
+      .expect(201);
+
+    const http = await import('node:http');
+    const httpServer = http.createServer(app);
+    await new Promise<void>((resolve) => httpServer.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const addr = httpServer.address();
+      if (!addr || typeof addr === 'string') {
+        throw new Error('Failed to bind ephemeral port for E2E test');
+      }
+      const client = new ZenvoketClient({
+        apiKey,
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+      });
+
+      const created = await client.events.ingest({
+        type: 'order.created',
+        idempotencyKey: 'sdk-e2e-order-1',
+        data: { orderId: 'ord_e2e_1', amount: 1999, currency: 'USD' },
+      });
+      expect(created.statusCode).toBe(201);
+      expect(created.deduplicated).toBe(false);
+      expect(created.matchedEndpoints).toBe(1);
+      expect(created.deliveries).toHaveLength(1);
+
+      const replayed = await client.events.ingest({
+        type: 'order.created',
+        idempotencyKey: 'sdk-e2e-order-1',
+        data: { orderId: 'ord_e2e_1', amount: 1999, currency: 'USD' },
+      });
+      expect(replayed.statusCode).toBe(200);
+      expect(replayed.deduplicated).toBe(true);
+      expect(replayed.eventId).toBe(created.eventId);
+
+      const unauthorizedClient = new ZenvoketClient({
+        apiKey: 'hr_live_invalid_test_key',
+        baseUrl: `http://127.0.0.1:${addr.port}`,
+      });
+      await expect(
+        unauthorizedClient.events.ingest({
+          type: 'order.updated',
+          data: { orderId: 'ord_e2e_1', amount: 2500 },
+        })
+      ).rejects.toMatchObject({
+        name: 'ZenvoketApiError',
+        status: 401,
+      });
+    } finally {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
   });
 });

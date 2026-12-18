@@ -61,8 +61,13 @@ export class WorkspacesService {
     return { workspace, role, usage };
   }
 
-  async updateWorkspace(workspaceId: string, user: UserDoc, name: string, correlationId: string) {
-    const updated = await this.db.updateWorkspace(workspaceId, { name });
+  async updateWorkspace(
+    workspaceId: string,
+    user: UserDoc,
+    patch: { name?: string; dlqRetentionDays?: number },
+    correlationId: string
+  ) {
+    const updated = await this.db.updateWorkspace(workspaceId, patch);
     await this.db.appendAuditLog({
       workspaceId,
       actorId: user.id,
@@ -72,7 +77,7 @@ export class WorkspacesService {
       resourceType: 'workspace',
       resourceId: workspaceId,
       correlationId,
-      metadata: { name: updated.name },
+      metadata: { name: updated.name, dlqRetentionDays: updated.dlqRetentionDays },
     });
     return { workspace: updated };
   }

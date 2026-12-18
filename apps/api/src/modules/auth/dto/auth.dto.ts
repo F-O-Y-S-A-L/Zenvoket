@@ -64,9 +64,34 @@ export const changePasswordSchema = z.object({
   newPassword: passwordRule,
 });
 
-export const deleteAccountSchema = z.object({
-  password: z.string().min(1, 'Current password is required').max(128),
-  confirmationText: z.string().trim().min(1, 'Confirmation text is required').max(32),
+export const deleteAccountSchema = z
+  .object({
+    password: z.string().min(1, 'Current password is required').max(128).optional(),
+    otp: z
+      .string()
+      .trim()
+      .regex(/^\d{6}$/, 'Verification code must be a 6-digit number')
+      .optional(),
+    reauthToken: z.string().trim().min(16).max(256).optional(),
+    confirmationText: z.string().trim().min(1, 'Confirmation text is required').max(32),
+  })
+  .superRefine((data, ctx) => {
+    const providedCount = [
+      Boolean(data.password && data.password.length > 0),
+      Boolean(data.otp && data.otp.length > 0),
+      Boolean(data.reauthToken && data.reauthToken.length > 0),
+    ].filter(Boolean).length;
+    if (providedCount !== 1) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          'Provide exactly one verification method: current password, 6-digit email OTP, or OAuth re-authentication token.',
+      });
+    }
+  });
+
+export const deleteAccountReauthExchangeSchema = z.object({
+  exchangeCode: z.string().min(10).max(128),
 });
 
 export type RegisterDto = z.infer<typeof registerSchema>;
@@ -79,3 +104,4 @@ export type ForgotPasswordDto = z.infer<typeof forgotPasswordSchema>;
 export type ResetPasswordDto = z.infer<typeof resetPasswordSchema>;
 export type ChangePasswordDto = z.infer<typeof changePasswordSchema>;
 export type DeleteAccountDto = z.infer<typeof deleteAccountSchema>;
+export type DeleteAccountReauthExchangeDto = z.infer<typeof deleteAccountReauthExchangeSchema>;

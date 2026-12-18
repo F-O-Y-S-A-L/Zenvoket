@@ -3,10 +3,10 @@ import {
   Activity,
   AlertOctagon,
   BarChart3,
+  Bell,
   BookOpen,
   ChevronDown,
   ChevronRight,
-  Download,
   FileText,
   Key,
   LayoutDashboard,
@@ -27,13 +27,13 @@ import {
 } from 'lucide-react';
 import {
   apiRequest,
-  apiUrl,
   restoreSessionOnBoot,
   setActiveWorkspaceId,
   setAuthTokens,
+  subscribeWorkspaceStream,
 } from './api';
 import { ToastStack, type ToastMessage } from './components/UiPrimitives';
-import type { DeliveryItem, RouteId, User, Workspace } from './types';
+import type { DeliveryItem, NotificationItem, RouteId, User, Workspace } from './types';
 import {
   DashboardOverviewView,
   ProfileView,
@@ -55,6 +55,7 @@ import {
   EndpointsListView,
 } from './views/KeysAndEndpointsViews';
 import { AuthPages, LandingPage } from './views/LandingAndAuth';
+import { NotificationsCenterView } from './views/NotificationsView';
 import {
   AnalyticsView,
   ApiDocumentationView,
@@ -92,7 +93,10 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const [notifPopoverOpen, setNotifPopoverOpen] = useState(false);
   const [dlqCount, setDlqCount] = useState<number>(0);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState<number>(0);
+  const [recentNotifications, setRecentNotifications] = useState<NotificationItem[]>([]);
   const [pendingVerification, setPendingVerification] = useState<{
     email: string;
     expiresAt: string;
@@ -102,6 +106,7 @@ export default function App() {
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
 
   const userMenuRef = useRef<HTMLDivElement | null>(null);
+  const notifMenuRef = useRef<HTMLDivElement | null>(null);
 
   const notify = useCallback((kind: ToastMessage['kind'], title: string, detail?: string) => {
     const id = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -120,10 +125,14 @@ export default function App() {
       if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
         setUserMenuOpen(false);
       }
+      if (notifMenuRef.current && !notifMenuRef.current.contains(e.target as Node)) {
+        setNotifPopoverOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setUserMenuOpen(false);
+        setNotifPopoverOpen(false);
         setMobileMenuOpen(false);
       }
     };
@@ -176,7 +185,10 @@ export default function App() {
         const restored = await restoreSessionOnBoot();
         if (restored) {
           await loadUserAndWorkspaces();
-          setRoute('dashboard');
+          const hasReauthParam =
+            Boolean(searchParams.get('oauth_reauth_code')) ||
+            (Boolean(searchParams.get('oauth_error')) && normalizedPath === '/profile');
+          setRoute(hasReauthParam ? 'profile' : 'dashboard');
         }
       } catch {
         // remain on landing
@@ -191,24 +203,58 @@ export default function App() {
   useEffect(() => {
     if (!user || !activeWorkspace || PUBLIC_ROUTES.has(route)) {
       setDlqCount(0);
+      setUnreadNotificationsCount(0);
+      setRecentNotifications([]);
       return;
     }
     let cancelled = false;
-    void apiRequest<{ items: DeliveryItem[] }>('/dlq')
-      .then((res) => {
-        if (!cancelled) setDlqCount(res.items.length);
+    void Promise.all([
+      apiRequest<{ items: DeliveryItem[] }>('/dlq'),
+      apiRequest<{ items: NotificationItem[]; unreadCount: number }>('/notifications?limit=6'),
+    ])
+      .then(([dlqRes, notifRes]) => {
+        if (!cancelled) {
+          setDlqCount(dlqRes.items.length);
+          setUnreadNotificationsCount(notifRes.unreadCount);
+          setRecentNotifications(notifRes.items);
+        }
       })
       .catch(() => {
-        if (!cancelled) setDlqCount(0);
+        if (!cancelled) {
+          setDlqCount(0);
+          setUnreadNotificationsCount(0);
+        }
       });
     return () => {
       cancelled = true;
     };
   }, [user, activeWorkspace?.id, route]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (!user || !activeWorkspace || PUBLIC_ROUTES.has(route)) return;
+    return subscribeWorkspaceStream({
+      workspaceId: activeWorkspace.id,
+      onMessage: (msg) => {
+        if (msg.kind === 'notification.created') {
+          setUnreadNotificationsCount((c) => c + 1);
+          setRecentNotifications((prev) =>
+            prev.some((n) => n.id === msg.notification.id)
+              ? prev
+              : [msg.notification, ...prev].slice(0, 6)
+          );
+        } else if (msg.kind === 'delivery.updated') {
+          void apiRequest<{ items: DeliveryItem[] }>('/dlq')
+            .then((res) => setDlqCount(res.items.length))
+            .catch(() => undefined);
+        }
+      },
+    });
+  }, [user, activeWorkspace?.id, route]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const handleNavigate = (next: RouteId) => {
     setMobileMenuOpen(false);
     setUserMenuOpen(false);
+    setNotifPopoverOpen(false);
     if (next !== 'reset-password') {
       setInitialResetToken('');
     }
@@ -245,6 +291,8 @@ export default function App() {
     setWorkspaces([]);
     setLocalWorkspaceId(null);
     setDlqCount(0);
+    setUnreadNotificationsCount(0);
+    setRecentNotifications([]);
     setRoute('landing');
     notify('info', 'Signed out');
   };
@@ -263,7 +311,7 @@ export default function App() {
       <div className="min-h-screen bg-[#FAFAFA] dark:bg-[#09090B] flex items-center justify-center">
         <div className="flex items-center gap-3 text-sm font-mono text-[#71717A] dark:text-[#A1A1AA]">
           <span className="w-2 h-2 rounded-xs bg-[#8B5CF6]" />
-          <span>Loading zenvoket...</span>
+          <span>Loading Zenvoket...</span>
         </div>
       </div>
     );
@@ -334,6 +382,12 @@ export default function App() {
           { id: 'deliveries', label: 'Deliveries', icon: Activity },
           { id: 'dlq', label: 'Dead Letter Queue', icon: AlertOctagon, count: dlqCount > 0 ? dlqCount : undefined },
           { id: 'analytics', label: 'Analytics', icon: BarChart3 },
+          {
+            id: 'notifications',
+            label: 'Alerts & Inbox',
+            icon: Bell,
+            count: unreadNotificationsCount > 0 ? unreadNotificationsCount : undefined,
+          },
         ],
       },
       {
@@ -374,6 +428,7 @@ export default function App() {
       'delivery-attempts': { section: 'Main', page: 'Deliveries', subpage: 'Attempt History' },
       dlq: { section: 'Main', page: 'Dead Letter Queue' },
       analytics: { section: 'Main', page: 'Analytics' },
+      notifications: { section: 'Main', page: 'Alert & Notification Center' },
       'api-keys': { section: 'Developer', page: 'API Keys' },
       'test-receiver': { section: 'Developer', page: 'Test Receiver' },
       docs: { section: 'Developer', page: 'Documentation' },
@@ -438,10 +493,10 @@ export default function App() {
               }`}
             >
               <span className="w-6 h-6 rounded-md bg-[#8B5CF6] text-white flex items-center justify-center text-xs font-mono font-semibold shrink-0">
-                HR
+                ZV
               </span>
               <span className="text-sm font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA] font-display">
-                zenvoket
+                Zenvoket
               </span>
             </button>
 
@@ -601,17 +656,6 @@ export default function App() {
               </div>
             </button>
 
-            <a
-              href={apiUrl('/system/export-zip')}
-              title={sidebarCollapsed ? 'Download ZIP Bundle' : undefined}
-              className={`w-full flex items-center ${
-                sidebarCollapsed ? 'lg:justify-center lg:px-0 px-2.5' : 'px-2.5'
-              } py-2 gap-2 text-xs font-medium rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15151A] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors whitespace-nowrap`}
-            >
-              <Download className="w-3.5 h-3.5 shrink-0" />
-              <span className={sidebarCollapsed ? 'lg:hidden' : ''}>Download ZIP Bundle</span>
-            </a>
-
             <button
               type="button"
               onClick={() => void handleSignOut()}
@@ -674,6 +718,70 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-2.5 shrink-0">
+              {/* Notification Bell Popover */}
+              <div className="relative" ref={notifMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setNotifPopoverOpen((o) => !o)}
+                  aria-label="Notifications"
+                  aria-expanded={notifPopoverOpen}
+                  className="relative inline-flex items-center gap-1.5 h-9 px-2.5 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15151A] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
+                  title="Alert & Notification Center"
+                >
+                  <Bell className="w-4 h-4" />
+                  {unreadNotificationsCount > 0 && (
+                    <span className="font-mono text-[11px] font-semibold tabular-nums text-[#8B5CF6]">
+                      {unreadNotificationsCount}
+                    </span>
+                  )}
+                </button>
+
+                {notifPopoverOpen && (
+                  <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15151A] shadow-xl z-40 overflow-hidden">
+                    <div className="px-4 py-3 border-b border-[#E4E4E7] dark:border-[#27272A] flex items-center justify-between">
+                      <span className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                        Workspace Alerts ({unreadNotificationsCount} unread)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleNavigate('notifications')}
+                        className="text-xs font-medium text-[#8B5CF6] hover:underline cursor-pointer"
+                      >
+                        Open Center
+                      </button>
+                    </div>
+                    {recentNotifications.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-[#71717A]">
+                        No notifications recorded yet.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A] max-h-72 overflow-y-auto">
+                        {recentNotifications.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => handleNavigate('notifications')}
+                            className={`w-full text-left px-4 py-2.5 hover:bg-[#F4F4F5] dark:hover:bg-[#1C1C22] transition-colors cursor-pointer ${
+                              !n.readAt ? 'bg-[#8B5CF6]/[0.04]' : ''
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
+                                {n.title}
+                              </span>
+                              {!n.readAt && (
+                                <span className="w-1.5 h-1.5 rounded-xs bg-[#8B5CF6] shrink-0" />
+                              )}
+                            </div>
+                            <p className="text-[11px] text-[#71717A] truncate mt-0.5">{n.message}</p>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
                 onClick={() => setDarkMode((d) => !d)}
@@ -826,6 +934,7 @@ export default function App() {
                   setSelectedEndpointId(id);
                   setRoute('endpoint-detail');
                 }}
+                onOpenTestReceiver={() => setRoute('test-receiver')}
                 onNotify={notify}
               />
             )}
@@ -849,6 +958,10 @@ export default function App() {
                 onSelectEvent={(id) => {
                   setSelectedEventId(id);
                   setRoute('event-detail');
+                }}
+                onSelectDelivery={(delId) => {
+                  setSelectedDeliveryId(delId);
+                  setRoute('delivery-detail');
                 }}
                 onNotify={notify}
               />
@@ -892,7 +1005,30 @@ export default function App() {
                 onNotify={notify}
               />
             )}
-            {route === 'analytics' && <AnalyticsView workspace={activeWorkspace} />}
+            {route === 'analytics' && (
+              <AnalyticsView
+                workspace={activeWorkspace}
+                onSelectEndpoint={(id) => {
+                  setSelectedEndpointId(id);
+                  setRoute('endpoint-detail');
+                }}
+              />
+            )}
+            {route === 'notifications' && (
+              <NotificationsCenterView
+                workspace={activeWorkspace}
+                onSelectDelivery={(id) => {
+                  setSelectedDeliveryId(id);
+                  setRoute('delivery-detail');
+                }}
+                onSelectEndpoint={(id) => {
+                  setSelectedEndpointId(id);
+                  setRoute('endpoint-detail');
+                }}
+                onUnreadCountChange={setUnreadNotificationsCount}
+                onNotify={notify}
+              />
+            )}
             {route === 'audit-logs' && <AuditLogsView workspace={activeWorkspace} />}
             {route === 'profile' && (
               <ProfileView
@@ -933,7 +1069,13 @@ export default function App() {
                 onNotify={notify}
               />
             )}
-            {route === 'docs' && <ApiDocumentationView workspace={activeWorkspace} />}
+            {route === 'docs' && (
+              <ApiDocumentationView
+                workspace={activeWorkspace}
+                onNavigate={handleNavigate}
+                onNotify={notify}
+              />
+            )}
             {route === 'test-receiver' && (
               <TestReceiverInspectorView workspace={activeWorkspace} onNotify={notify} />
             )}

@@ -35,6 +35,9 @@
 </template>
 
 <script setup lang="ts">
+import { usezenvoketApi } from "../composables/useApi";
+import { ref, watch, onMounted } from "vue";
+import { useAuthStore } from "../stores/auth";
 interface DlqRow {
   id: string;
   eventType: string;

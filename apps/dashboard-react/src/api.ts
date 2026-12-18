@@ -1,3 +1,5 @@
+import type { WorkspaceStreamMessage } from './types';
+
 const API_BASE = ((import.meta.env?.VITE_API_BASE as string | undefined) || '/api/v1').replace(/\/+$/, '');
 
 export function getApiBaseUrl(): string {
@@ -51,7 +53,7 @@ async function tryRefreshSession(): Promise<boolean> {
       credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
-        'X-Requested-With': 'zenvoket',
+        'X-Requested-With': 'Zenvoket',
       },
       body: JSON.stringify(refreshTokenMemory ? { refreshToken: refreshTokenMemory } : {}),
     });
@@ -80,7 +82,7 @@ export async function apiRequest<T>(
   } = {}
 ): Promise<T> {
   const headers: Record<string, string> = {
-    'X-Requested-With': 'zenvoket',
+    'X-Requested-With': 'Zenvoket',
     ...(options.headers || {}),
   };
   if (options.body !== undefined) {
@@ -145,4 +147,117 @@ export async function apiRequest<T>(
 
 export async function restoreSessionOnBoot(): Promise<boolean> {
   return tryRefreshSession();
+}
+
+export function subscribeWorkspaceStream(params: {
+  workspaceId: string;
+  onMessage: (message: WorkspaceStreamMessage) => void;
+  onStatusChange?: (status: 'connecting' | 'connected' | 'disconnected') => void;
+}): () => void {
+  let closed = false;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let controller: AbortController | null = null;
+
+  const connect = async () => {
+    if (closed) return;
+    params.onStatusChange?.('connecting');
+    controller = new AbortController();
+
+    try {
+      const headers: Record<string, string> = {
+        Accept: 'text/event-stream',
+        'X-Requested-With': 'Zenvoket',
+        'X-Workspace-Id': params.workspaceId,
+      };
+      if (accessTokenMemory) {
+        headers['Authorization'] = `Bearer ${accessTokenMemory}`;
+      }
+
+      let res = await fetch(apiUrl('/events/stream'), {
+        method: 'GET',
+        credentials: 'include',
+        headers,
+        signal: controller.signal,
+      });
+
+      if (res.status === 401 && !closed) {
+        const refreshed = await tryRefreshSession();
+        if (refreshed && accessTokenMemory) {
+          headers['Authorization'] = `Bearer ${accessTokenMemory}`;
+          res = await fetch(apiUrl('/events/stream'), {
+            method: 'GET',
+            credentials: 'include',
+            headers,
+            signal: controller.signal,
+          });
+        }
+      }
+
+      if (!res.ok || !res.body) {
+        throw new Error(`Stream error (${res.status})`);
+      }
+
+      params.onStatusChange?.('connected');
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (!closed) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        let boundaryIdx = buffer.indexOf('\n\n');
+        while (boundaryIdx !== -1) {
+          const frame = buffer.slice(0, boundaryIdx);
+          buffer = buffer.slice(boundaryIdx + 2);
+          boundaryIdx = buffer.indexOf('\n\n');
+
+          let eventName = 'message';
+          const dataLines: string[] = [];
+          for (const rawLine of frame.split('\n')) {
+            const line = rawLine.replace(/\r$/, '');
+            if (!line || line.startsWith(':')) continue;
+            if (line.startsWith('event:')) {
+              eventName = line.slice(6).trim();
+            } else if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).trim());
+            }
+          }
+
+          if (dataLines.length > 0) {
+            try {
+              const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+              const normalized = (
+                parsed.kind
+                  ? parsed
+                  : { ...parsed, kind: eventName }
+              ) as WorkspaceStreamMessage;
+              params.onMessage(normalized);
+            } catch {
+              // ignore malformed SSE frame
+            }
+          }
+        }
+      }
+    } catch {
+      if (closed) return;
+    }
+
+    if (!closed) {
+      params.onStatusChange?.('disconnected');
+      reconnectTimer = setTimeout(() => {
+        void connect();
+      }, 3000);
+    }
+  };
+
+  void connect();
+
+  return () => {
+    closed = true;
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    controller?.abort();
+  };
 }

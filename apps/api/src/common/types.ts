@@ -71,6 +71,51 @@ export interface VerificationTokenDoc {
   createdAt: string;
 }
 
+export type OAuthStatePurpose = 'login' | 'delete_reauth';
+
+export interface OAuthStateDoc {
+  id: string;
+  stateHash: string;
+  provider: OAuthProvider;
+  purpose: OAuthStatePurpose;
+  userId?: string | null;
+  redirectUri: string;
+  targetOrigin: string;
+  codeVerifier?: string | null;
+  nonceHash?: string | null;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export interface OAuthExchangeTicketDoc {
+  id: string;
+  ticketHash: string;
+  purpose: OAuthStatePurpose;
+  provider: OAuthProvider;
+  userId: string;
+  accessToken?: string | null;
+  refreshToken?: string | null;
+  isNewUser: boolean;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export type AccountDeletionChallengeKind = 'email_otp' | 'oauth_reauth';
+
+export interface AccountDeletionChallengeDoc {
+  id: string;
+  userId: string;
+  kind: AccountDeletionChallengeKind;
+  provider?: OAuthProvider | null;
+  secretHash: string;
+  attempts: number;
+  maxAttempts: number;
+  resendAvailableAt?: string | null;
+  expiresAt: string;
+  usedAt?: string | null;
+  createdAt: string;
+}
+
 export interface PendingRegistrationDoc {
   id: string;
   email: string;
@@ -100,6 +145,7 @@ export interface WorkspaceDoc {
   name: string;
   slug: string;
   ownerId: string;
+  dlqRetentionDays?: number;
   quotas: WorkspaceQuotas;
   createdAt: string;
   updatedAt: string;
@@ -147,12 +193,15 @@ export interface CircuitBreakerState {
   nextAttemptAt?: string | null;
 }
 
+export type EndpointDeliveryMode = 'production' | 'local_tunnel' | 'local_agent' | 'test_receiver';
+
 export interface EndpointDoc {
   id: string;
   workspaceId: string;
   url: string;
   description: string;
   status: 'enabled' | 'disabled';
+  deliveryMode?: EndpointDeliveryMode;
   subscribedEventTypes: string[];
   metadata: Record<string, unknown>;
   rateLimitPerMinute: number;
@@ -163,6 +212,9 @@ export interface EndpointDoc {
   secretRotatedAt?: string | null;
   isBuiltInTestReceiver: boolean;
   testReceiverToken?: string | null;
+  localAgentTokenHash?: string | null;
+  localAgentTokenPrefix?: string | null;
+  localAgentLastSeenAt?: string | null;
   lastSuccessfulDeliveryAt?: string | null;
   lastFailedDeliveryAt?: string | null;
   circuitBreaker: CircuitBreakerState;
@@ -182,6 +234,8 @@ export interface EventDoc {
   createdAt: string;
 }
 
+export type DlqRecoveryStatus = 'none' | 'in_dlq' | 'replaying' | 'recovered' | 're_failed';
+
 export interface DeliveryDoc {
   id: string;
   workspaceId: string;
@@ -191,6 +245,7 @@ export interface DeliveryDoc {
   status: DeliveryStatus;
   attemptCount: number;
   maxAttempts: number;
+  jobGeneration?: number;
   nextAttemptAt?: string | null;
   lastAttemptAt?: string | null;
   completedAt?: string | null;
@@ -198,6 +253,37 @@ export interface DeliveryDoc {
   lastError?: string | null;
   dlqReason?: string | null;
   dlqEnteredAt?: string | null;
+  dlqRecoveryStatus?: DlqRecoveryStatus;
+  dlqReplayCount?: number;
+  lastDlqReplayedAt?: string | null;
+  dlqRecoveredAt?: string | null;
+  leaseOwner?: string | null;
+  leaseToken?: string | null;
+  leaseExpiresAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type DeliveryJobStatus = 'pending' | 'processing' | 'completed' | 'cancelled' | 'dead';
+
+export interface DeliveryJobDoc {
+  id: string;
+  jobKey: string;
+  deliveryId: string;
+  workspaceId: string;
+  eventId: string;
+  endpointId: string;
+  jobGeneration?: number;
+  status: DeliveryJobStatus;
+  availableAt: string;
+  lockOwner?: string | null;
+  lockedAt?: string | null;
+  leaseExpiresAt?: string | null;
+  attemptToken?: string | null;
+  attempts: number;
+  maxAttempts: number;
+  lastError?: string | null;
+  completedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -233,6 +319,7 @@ export interface OutboxRecordDoc {
     workspaceId: string;
     eventId: string;
     endpointId: string;
+    jobGeneration?: number;
   };
   status: 'pending' | 'claimed' | 'published' | 'failed';
   lockOwner?: string | null;
@@ -277,6 +364,77 @@ export interface TestReceiverCaptureDoc {
   signatureError?: string | null;
   simulatedStatus: number;
   receivedAt: string;
+}
+
+export type AlertRuleType =
+  | 'delivery_failed'
+  | 'retry_exhausted'
+  | 'endpoint_failing'
+  | 'endpoint_recovered';
+
+export type NotificationSeverity = 'info' | 'warning' | 'critical';
+
+export interface AlertRuleDoc {
+  id: string;
+  workspaceId: string;
+  name: string;
+  ruleType: AlertRuleType;
+  enabled: boolean;
+  endpointId?: string | null;
+  consecutiveFailuresThreshold: number;
+  failureRateThresholdPercent?: number | null;
+  windowMinutes: number;
+  cooldownMinutes: number;
+  channels: {
+    inApp: boolean;
+    email: boolean;
+  };
+  lastTriggeredAt?: string | null;
+  createdByUserId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface NotificationDoc {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  ruleId?: string | null;
+  category: AlertRuleType;
+  severity: NotificationSeverity;
+  title: string;
+  message: string;
+  dedupeKey: string;
+  endpointId?: string | null;
+  deliveryId?: string | null;
+  eventId?: string | null;
+  metadata: Record<string, unknown>;
+  readAt?: string | null;
+  emailSent: boolean;
+  createdAt: string;
+}
+
+export interface NotificationPreferenceDoc {
+  id: string;
+  workspaceId: string;
+  userId: string;
+  inAppEnabled: boolean;
+  emailEnabled: boolean;
+  notifyOnDeliveryFailed: boolean;
+  notifyOnRetryExhausted: boolean;
+  notifyOnEndpointFailing: boolean;
+  notifyOnEndpointRecovered: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AlertDedupeDoc {
+  id: string;
+  workspaceId: string;
+  dedupeKey: string;
+  category: AlertRuleType;
+  expiresAt: string;
+  createdAt: string;
 }
 
 export interface AuthContext {
@@ -336,11 +494,31 @@ export interface WorkspaceDeletionSummaryItem {
   role?: WorkspaceRole;
 }
 
+export interface AffectedSharedWorkspaceApiKeySummary {
+  workspaceId: string;
+  workspaceName: string;
+  workspaceSlug: string;
+  newOwnerUserId: string;
+  newOwnerName: string;
+  apiKeys: Array<{
+    id: string;
+    name: string;
+    keyPrefix: string;
+    revokedAt?: string | null;
+  }>;
+}
+
 export interface AccountDeletionPreflight {
   canDelete: boolean;
   blockingOwnedSharedWorkspaces: BlockingWorkspaceInfo[];
   soloWorkspacesToDelete: WorkspaceDeletionSummaryItem[];
   sharedMemberWorkspacesToLeave: WorkspaceDeletionSummaryItem[];
+  affectedSharedWorkspaceApiKeys: AffectedSharedWorkspaceApiKeySummary[];
+  authMethods: {
+    hasPassword: boolean;
+    oauthProviders: OAuthProvider[];
+    canUseEmailOtp: boolean;
+  };
 }
 
 export interface UserDataPresenceReport {
@@ -361,4 +539,7 @@ export interface UserDataPresenceReport {
   auditLogsInSolo: number;
   testReceiverConfigsInSolo: number;
   testReceiverCapturesInSolo: number;
+  notificationsByUserOrSolo?: number;
+  alertRulesInSolo?: number;
+  notificationPreferencesByUserOrSolo?: number;
 }

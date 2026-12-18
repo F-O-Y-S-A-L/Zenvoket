@@ -197,9 +197,9 @@ export function SegmentedControl<T extends string>({
   onChange,
   size = 'sm',
 }: {
-  options: Array<{ value: T; label: string }>;
+  options: Array<{ value: NoInfer<T>; label: string }>;
   value: T;
-  onChange: (value: T) => void;
+  onChange: (value: NoInfer<T>) => void;
   size?: 'sm' | 'md';
 }) {
   return (
@@ -241,7 +241,8 @@ export function StatusText({ status }: { status: string }) {
     norm === 'closed' ||
     norm === 'ok' ||
     norm === 'ready' ||
-    norm === 'accepted'
+    norm === 'accepted' ||
+    norm === 'recovered'
   ) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#059669] dark:text-[#10B981] whitespace-nowrap">
@@ -250,7 +251,13 @@ export function StatusText({ status }: { status: string }) {
       </span>
     );
   }
-  if (norm === 'retrying' || norm === 'half-open' || norm === 'partial_failure') {
+  if (
+    norm === 'retrying' ||
+    norm === 'replaying' ||
+    norm === 'half-open' ||
+    norm === 'partial_failure' ||
+    norm === 'warning'
+  ) {
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#D97706] dark:text-[#F59E0B] whitespace-nowrap">
         <RefreshCw className="w-3.5 h-3.5 shrink-0" />
@@ -266,12 +273,36 @@ export function StatusText({ status }: { status: string }) {
       </span>
     );
   }
-  if (norm === 'dlq' || norm === 'failed' || norm === 'open' || norm === 'revoked') {
+  if (norm === 'info') {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2563EB] dark:text-[#3B82F6] whitespace-nowrap">
+        <Info className="w-3.5 h-3.5 shrink-0" />
+        <span className="capitalize">{status.replace('_', ' ')}</span>
+      </span>
+    );
+  }
+  if (
+    norm === 'dlq' ||
+    norm === 'in_dlq' ||
+    norm === 're_failed' ||
+    norm === 'failed' ||
+    norm === 'open' ||
+    norm === 'revoked' ||
+    norm === 'critical'
+  ) {
+    const label =
+      norm === 'dlq'
+        ? 'DLQ'
+        : norm === 'in_dlq'
+          ? 'In DLQ'
+          : norm === 're_failed'
+            ? 'Re-Failed'
+            : status.replace('_', ' ');
     return (
       <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#DC2626] dark:text-[#EF4444] whitespace-nowrap">
         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-        <span className={status === 'dlq' ? 'uppercase' : 'capitalize'}>
-          {status === 'dlq' ? 'DLQ' : status.replace('_', ' ')}
+        <span className={norm === 'dlq' || norm === 'in_dlq' || norm === 're_failed' ? '' : 'capitalize'}>
+          {label}
         </span>
       </span>
     );
@@ -516,7 +547,7 @@ export function SecretRevealModal({
           </Button>
         </div>
         <p className="mt-3 text-xs text-[#D97706] dark:text-[#F59E0B]">
-          Store this credential securely now. zenvoket only hashes or encrypts credentials server-side and will not display this raw value again.
+          Store this credential securely now. Zenvoket only hashes or encrypts credentials server-side and will not display this raw value again.
         </p>
         <div className="mt-5 flex justify-end">
           <Button type="button" variant="secondary" onClick={onClose}>

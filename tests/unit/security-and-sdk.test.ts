@@ -17,7 +17,12 @@ import {
   computeBackoffMs,
   redactHeaders,
 } from '../../apps/api/src/infrastructure/queues/delivery-engine.service.ts';
-import { constructEvent, WebhookVerificationError } from '../../packages/sdk-node/src/index.ts';
+import {
+  constructEvent,
+  WebhookVerificationError,
+  ZenvoketApiError,
+  ZenvoketClient,
+} from '../../packages/sdk-node/src/index.ts';
 
 const cryptoService = new CryptoService(new AppConfigService());
 
@@ -212,12 +217,33 @@ describe('SSRF Protection & Header Redaction', () => {
     const devB = loadConfig({ NODE_ENV: 'development' });
     expect(devA.jwtAccessSecret.length).toBeGreaterThanOrEqual(32);
     expect(devA.jwtAccessSecret).toBe(devB.jwtAccessSecret);
+    expect(devA.serviceRole).toBe('all');
+    expect(devA.enableHttp).toBe(true);
+    expect(devA.enableWorker).toBe(true);
+    expect(devA.enableOutbox).toBe(true);
+
+    const apiOnly = loadConfig({ NODE_ENV: 'development', PROCESS_ROLE: 'api' });
+    expect(apiOnly.serviceRole).toBe('api');
+    expect(apiOnly.enableHttp).toBe(true);
+    expect(apiOnly.enableWorker).toBe(false);
+    expect(apiOnly.enableOutbox).toBe(false);
+
+    const workerOnly = loadConfig({ NODE_ENV: 'development', PROCESS_ROLE: 'worker' });
+    expect(workerOnly.serviceRole).toBe('worker');
+    expect(workerOnly.enableHttp).toBe(false);
+    expect(workerOnly.enableWorker).toBe(true);
+    expect(workerOnly.enableOutbox).toBe(false);
+
+    const outboxOnly = loadConfig({ NODE_ENV: 'development', PROCESS_ROLE: 'outbox' });
+    expect(outboxOnly.serviceRole).toBe('outbox');
+    expect(outboxOnly.enableHttp).toBe(false);
+    expect(outboxOnly.enableWorker).toBe(false);
+    expect(outboxOnly.enableOutbox).toBe(true);
 
     expect(() =>
       loadConfig({
         NODE_ENV: 'production',
         MONGODB_URI: 'mongodb://localhost:27017/zenvoket',
-        REDIS_URL: 'redis://localhost:6379',
         JWT_ACCESS_SECRET: 'short',
       })
     ).toThrow(/at least 16 characters/i);
@@ -249,7 +275,7 @@ describe('SSRF Protection & Header Redaction', () => {
       otp: sampleOtp,
       expiryMinutes: 10,
     });
-    expect(rendered.subject).toContain('zenvoket');
+    expect(rendered.subject).toContain('Zenvoket');
     expect(rendered.html).toContain(sampleOtp);
     expect(rendered.html).toContain('Expires in 10 minutes');
     expect(rendered.html).toContain('Do not share this code');
@@ -309,5 +335,141 @@ describe('SSRF Protection & Header Redaction', () => {
     expect(landingAuthSource).not.toContain('devResetToken');
     expect(landingAuthSource).toContain('auth-confirm-password');
     expect(landingAuthSource).toContain('Password strength');
+  });
+
+  it('ZenvoketClient ingests events, parses nested scheduling metadata, handles idempotent 200 vs 201, and maps API errors/timeouts', async () => {
+    const calls: Array<{ url: string; init?: { method?: string; headers?: Record<string, string>; body?: string } }> = [];
+    const mockFetch = vi
+      .fn()
+      .mockImplementationOnce(async (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+        calls.push({ url, init });
+        return {
+          ok: true,
+          status: 201,
+          headers: new Headers({ 'x-correlation-id': 'corr_201' }),
+          text: async () =>
+            JSON.stringify({
+              eventId: 'evt_abc',
+              deduplicated: false,
+              event: {
+                id: 'evt_abc',
+                workspaceId: 'ws_1',
+                type: 'order.created',
+                payload: { orderId: 'ord_1' },
+                status: 'queued',
+                matchedEndpoints: 2,
+                createdAt: '2026-12-18T00:00:00Z',
+              },
+              scheduling: {
+                matchedEndpoints: 2,
+                deliveries: [
+                  { id: 'del_1', endpointId: 'ep_1', status: 'queued' },
+                  { id: 'del_2', endpointId: 'ep_2', status: 'queued' },
+                ],
+              },
+            }),
+        };
+      })
+      .mockImplementationOnce(async (url: string, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
+        calls.push({ url, init });
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'x-request-id': 'req_200' }),
+          text: async () =>
+            JSON.stringify({
+              eventId: 'evt_abc',
+              deduplicated: true,
+              event: {
+                id: 'evt_abc',
+                workspaceId: 'ws_1',
+                type: 'order.created',
+                payload: { orderId: 'ord_1' },
+                status: 'queued',
+                matchedEndpoints: 2,
+                createdAt: '2026-12-18T00:00:00Z',
+              },
+              scheduling: {
+                matchedEndpoints: 2,
+                deliveries: [],
+              },
+            }),
+        };
+      })
+      .mockImplementationOnce(async () => ({
+        ok: false,
+        status: 429,
+        headers: new Headers({ 'retry-after': '15', 'x-correlation-id': 'corr_rl' }),
+        text: async () =>
+          JSON.stringify({
+            error: 'RateLimitExceeded',
+            message: 'Rate limit exceeded',
+            correlationId: 'corr_body_rl',
+          }),
+      }));
+
+    const client = new ZenvoketClient({
+      apiKey: 'hr_live_test_key',
+      baseUrl: 'https://api.zenvoket.test/',
+      workspaceId: 'ws_1',
+      fetch: mockFetch as never,
+    });
+
+    const created = await client.events.ingest({
+      type: 'order.created',
+      idempotencyKey: 'idem_1',
+      data: { orderId: 'ord_1' },
+    });
+    expect(created.statusCode).toBe(201);
+    expect(created.deduplicated).toBe(false);
+    expect(created.eventId).toBe('evt_abc');
+    expect(created.matchedEndpoints).toBe(2);
+    expect(created.deliveries).toHaveLength(2);
+    expect(created.correlationId).toBe('corr_201');
+    expect(calls[0].url).toBe('https://api.zenvoket.test/api/v1/events');
+    expect(calls[0].init?.headers?.Authorization).toBe('Bearer hr_live_test_key');
+    expect(calls[0].init?.headers?.['X-Workspace-Id']).toBe('ws_1');
+    expect(calls[0].init?.headers?.['Idempotency-Key']).toBe('idem_1');
+
+    const replayed = await client.events.ingest(
+      { type: 'order.created', data: { orderId: 'ord_1' } },
+      { idempotencyKey: 'idem_1' }
+    );
+    expect(replayed.statusCode).toBe(200);
+    expect(replayed.deduplicated).toBe(true);
+    expect(replayed.matchedEndpoints).toBe(2);
+    expect(replayed.correlationId).toBe('req_200');
+
+    await expect(
+      client.events.ingest({ type: 'order.updated', data: { orderId: 'ord_1' } })
+    ).rejects.toMatchObject({
+      name: 'ZenvoketApiError',
+      status: 429,
+      code: 'RateLimitExceeded',
+      retryAfterSeconds: 15,
+      correlationId: 'corr_body_rl',
+    });
+
+    // Validation & abort error mapping
+    await expect(client.events.ingest({ type: '   ', data: {} })).rejects.toBeInstanceOf(ZenvoketApiError);
+
+    const abortClient = new ZenvoketClient({
+      apiKey: 'hr_live_test_key',
+      timeoutMs: 15,
+      fetch: (async (_url: string, init?: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const abortErr = new Error('The operation was aborted');
+            abortErr.name = 'AbortError';
+            reject(abortErr);
+          });
+        })) as never,
+    });
+    await expect(
+      abortClient.events.ingest({ type: 'order.deleted', data: { orderId: 'ord_1' } })
+    ).rejects.toMatchObject({
+      code: 'RequestTimeout',
+      status: 0,
+    });
   });
 });

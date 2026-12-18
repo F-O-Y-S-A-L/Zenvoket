@@ -65,6 +65,10 @@
 </template>
 
 <script setup lang="ts">
+import { onMounted } from 'vue';
+import { usezenvoketApi } from '../composables/useApi';
+import { useAuthStore } from '../stores/auth';
+
 const auth = useAuthStore();
 const api = usezenvoketApi();
 const router = useRouter();

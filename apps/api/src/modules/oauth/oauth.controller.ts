@@ -1,13 +1,16 @@
+import crypto from 'node:crypto';
 import { Body, Controller, Get, HttpCode, Inject, Param, Post, Query, Req, Res } from '@nestjs/common';
 import type { Response } from 'express';
 import { OAuthError } from '../../common/errors.js';
 import { escapeHtml, getClientIp, setRefreshCookie } from '../../common/http-helpers.js';
 import { ZodValidationPipe } from '../../common/pipes/zod-validation.pipe.js';
-import type { OAuthProvider, RequestWithContext } from '../../common/types.js';
+import type { OAuthProvider, OAuthStatePurpose, RequestWithContext } from '../../common/types.js';
 import { AppConfigService } from '../../config/app-config.service.js';
 import { RateLimiterService } from '../../infrastructure/rate-limit/rate-limiter.service.js';
 import { oauthExchangeSchema, type OAuthExchangeDto } from './dto/oauth.dto.js';
 import { OAuthService } from './oauth.service.js';
+
+const OAUTH_NONCE_COOKIE = 'hr_oauth_nonce';
 
 function parseOAuthProvider(raw: unknown): OAuthProvider | null {
   if (raw === 'google' || raw === 'github') return raw;
@@ -17,14 +20,17 @@ function parseOAuthProvider(raw: unknown): OAuthProvider | null {
 function renderOAuthCallbackHtml(payload: {
   ok: boolean;
   provider: OAuthProvider;
+  purpose: OAuthStatePurpose;
+  targetOrigin: string;
   exchangeCode?: string;
   error?: string;
 }): string {
   const providerLabel = payload.provider === 'google' ? 'Google' : 'GitHub';
   const serialized = JSON.stringify({
-    type: 'zenvoket_OAUTH_RESULT',
+    type: 'Zenvoket_OAUTH_RESULT',
     ok: payload.ok,
     provider: payload.provider,
+    purpose: payload.purpose,
     exchangeCode: payload.exchangeCode,
     error: payload.error,
   })
@@ -32,16 +38,25 @@ function renderOAuthCallbackHtml(payload: {
     .replace(/>/g, '\\u003e')
     .replace(/&/g, '\\u0026');
 
-  const fallbackHref =
+  const safeTargetOriginJson = JSON.stringify(payload.targetOrigin)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
+
+  const queryParams =
     payload.ok && payload.exchangeCode
-      ? `/?oauth_code=${encodeURIComponent(payload.exchangeCode)}&oauth_provider=${encodeURIComponent(payload.provider)}`
-      : `/?oauth_error=${encodeURIComponent(payload.error || 'Authentication failed')}`;
+      ? payload.purpose === 'delete_reauth'
+        ? `oauth_reauth_code=${encodeURIComponent(payload.exchangeCode)}&oauth_provider=${encodeURIComponent(payload.provider)}`
+        : `oauth_code=${encodeURIComponent(payload.exchangeCode)}&oauth_provider=${encodeURIComponent(payload.provider)}`
+      : `oauth_error=${encodeURIComponent(payload.error || 'Authentication failed')}`;
+
+  const fallbackHref = `${payload.targetOrigin}/?${queryParams}`;
 
   const heading = payload.ok
     ? `${providerLabel} authentication complete`
     : `${providerLabel} authentication failed`;
   const detail = payload.ok
-    ? 'Returning you to zenvoket. You can close this window if it does not close automatically.'
+    ? 'Returning you to Zenvoket. You can close this window if it does not close automatically.'
     : escapeHtml(payload.error || 'Unable to complete OAuth sign-in.');
 
   return `<!DOCTYPE html>
@@ -49,7 +64,7 @@ function renderOAuthCallbackHtml(payload: {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>${escapeHtml(heading)} — zenvoket</title>
+  <title>${escapeHtml(heading)} — Zenvoket</title>
   <style>
     body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #09090b; color: #fafafa; font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; padding: 24px; }
     .card { max-width: 400px; width: 100%; border: 1px solid #27272a; background: #101014; border-radius: 12px; padding: 24px; text-align: center; }
@@ -62,15 +77,16 @@ function renderOAuthCallbackHtml(payload: {
   <main class="card">
     <h1>${escapeHtml(heading)}</h1>
     <p>${detail}</p>
-    <a id="fallback-link" href="${escapeHtml(fallbackHref)}">Return to zenvoket</a>
+    <a id="fallback-link" href="${escapeHtml(fallbackHref)}">Return to Zenvoket</a>
   </main>
   <script>
     (function () {
       var payload = ${serialized};
+      var targetOrigin = ${safeTargetOriginJson};
       var delivered = false;
       try {
-        if (window.opener && !window.opener.closed) {
-          window.opener.postMessage(payload, '*');
+        if (window.opener && !window.opener.closed && targetOrigin && targetOrigin !== '*') {
+          window.opener.postMessage(payload, targetOrigin);
           delivered = true;
           window.close();
         }
@@ -126,8 +142,25 @@ export class OAuthController {
       return { error: 'ValidationError', message: 'Unsupported OAuth provider' };
     }
     const clientOrigin =
-      (typeof queryOrigin === 'string' && queryOrigin) || req.get('origin') || undefined;
-    const result = this.oauthService.createAuthorizationUrl({ provider, clientOrigin });
+      (typeof queryOrigin === 'string' && queryOrigin.trim()) ||
+      req.get('origin') ||
+      undefined;
+    const stateNonce = crypto.randomBytes(16).toString('base64url');
+    const result = await this.oauthService.createAuthorizationUrl({
+      provider,
+      clientOrigin,
+      purpose: 'login',
+      stateNonce,
+    });
+
+    res.cookie(OAUTH_NONCE_COOKIE, stateNonce, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+      path: '/api/v1/auth/oauth',
+      maxAge: 10 * 60_000,
+    });
+
     return {
       url: result.url,
       provider: result.provider,
@@ -163,6 +196,18 @@ export class OAuthController {
       return;
     }
 
+    const stateNonceCookie =
+      typeof req.cookies?.[OAUTH_NONCE_COOKIE] === 'string'
+        ? req.cookies[OAUTH_NONCE_COOKIE]
+        : undefined;
+
+    res.clearCookie(OAUTH_NONCE_COOKIE, {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none',
+      path: '/api/v1/auth/oauth',
+    });
+
     try {
       const result = await this.oauthService.completeCallback({
         provider,
@@ -171,17 +216,23 @@ export class OAuthController {
         providerError: typeof providerError === 'string' ? providerError : undefined,
         providerErrorDescription:
           typeof providerErrorDescription === 'string' ? providerErrorDescription : undefined,
+        stateNonceCookie,
         userAgent: req.get('user-agent') || 'unknown',
         ipAddress: getClientIp(req),
         correlationId: req.correlationId || '',
       });
 
-      setRefreshCookie(res, result.refreshToken, this.config.refreshTokenTtlSeconds);
+      if (result.purpose === 'login' && result.refreshToken) {
+        setRefreshCookie(res, result.refreshToken, this.config.refreshTokenTtlSeconds);
+      }
+
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).type('text/html').send(
         renderOAuthCallbackHtml({
           ok: true,
           provider,
+          purpose: result.purpose,
+          targetOrigin: result.targetOrigin,
           exchangeCode: result.exchangeCode,
         })
       );
@@ -191,6 +242,11 @@ export class OAuthController {
         err instanceof OAuthError
           ? err.message
           : 'Authentication could not be completed. Please try again.';
+      const targetOrigin =
+        err instanceof OAuthError && err.targetOrigin
+          ? err.targetOrigin
+          : this.oauthService.getFallbackTargetOrigin();
+
       this.config.logger.warn(
         {
           provider,
@@ -205,6 +261,8 @@ export class OAuthController {
         renderOAuthCallbackHtml({
           ok: false,
           provider,
+          purpose: 'login',
+          targetOrigin,
           error: safeMessage,
         })
       );

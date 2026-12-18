@@ -11,7 +11,8 @@ export const createWorkspaceSchema = z.object({
 });
 
 export const updateWorkspaceSchema = z.object({
-  name: z.string().min(2).max(80),
+  name: z.string().min(2).max(80).optional(),
+  dlqRetentionDays: z.number().int().min(1).max(365).optional(),
 });
 
 export const createInvitationSchema = z.object({
