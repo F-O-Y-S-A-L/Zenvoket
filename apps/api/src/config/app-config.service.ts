@@ -6,7 +6,7 @@ import {
   parseTrustProxySetting,
   resolveRuntimeRoleFlags,
   type ZenvoketEnvConfig,
-} from '@zenvoket/config';
+} from '../../../../packages/config/dist/index.js';
 
 @Injectable()
 export class AppConfigService {

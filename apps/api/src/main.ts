@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { NestFactory } from '@nestjs/core';
 import express, { type Request, type Response } from 'express';
-import { loadConfig } from '@zenvoket/config';
+import { loadConfig } from '../../../packages/config/dist/index.js';
 import { attachApiNotFoundFallback, configureNestApp } from './app.bootstrap.js';
 import { AppModule } from './app.module.js';
 import { bootstrapHeadlessRoleProcess } from './index.js';
