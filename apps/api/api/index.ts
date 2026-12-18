@@ -2,9 +2,16 @@ import 'reflect-metadata';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { NestFactory } from '@nestjs/core';
 import type { Express } from 'express';
-import { attachApiNotFoundFallback, configureNestApp } from '../dist/app.bootstrap.js';
-import { AppModule } from '../dist/app.module.js';
-import { AccountDeletionService } from '../dist/modules/auth/account-deletion.service.js';
+import {
+  attachApiNotFoundFallback,
+  configureNestApp,
+} from '../src/app.bootstrap.js';
+
+import { AppModule } from '../src/app.module.js';
+
+import {
+  AccountDeletionService,
+} from '../src/modules/auth/account-deletion.service.js';
 
 let cachedExpressAppPromise: Promise<Express> | null = null;
 

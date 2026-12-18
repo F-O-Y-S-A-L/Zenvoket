@@ -17,7 +17,7 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "(test -f packages/config/dist/index.js && test -f packages/shared/dist/index.js && test -f packages/sdk-node/dist/index.js || npm run build:packages) && SERVE_FRONTEND=true PORT=3000 tsx --tsconfig apps/api/tsconfig.json apps/api/src/main.ts",
+    "dev": "npm run build:packages && cross-env SERVE_FRONTEND=true PORT=3000 tsx --tsconfig apps/api/tsconfig.json apps/api/src/main.ts",
     "start": "(test -f packages/config/dist/index.js && test -f packages/shared/dist/index.js && test -f packages/sdk-node/dist/index.js || npm run build:packages) && SERVE_FRONTEND=true PORT=3000 tsx --tsconfig apps/api/tsconfig.json apps/api/src/main.ts",
     "build": "vite build",
     "preview": "vite preview",
