@@ -1,15 +1,19 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  AlertCircle,
+  ArrowRight,
+  ArrowUpRight,
   CheckCircle2,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Circle,
   Key,
+  Plus,
   RefreshCw,
   Send,
   Trash2,
-  Webhook,
 } from 'lucide-react';
 import { apiRequest, getApiBaseUrl } from '../api';
 import {
@@ -19,7 +23,6 @@ import {
   ConfirmModal,
   CopyButton,
   EmptyState,
-  EventVolumeChart,
   FieldLabel,
   formatFullTimestamp,
   formatRelativeTime,
@@ -29,7 +32,6 @@ import {
   SegmentedControl,
   SkeletonRows,
   StatusText,
-  ThroughputChart,
   truncateId,
 } from '../components/UiPrimitives';
 import type {
@@ -85,6 +87,426 @@ function getPasswordStrength(pw: string): { score: number; label: string; color:
   return { score: 4, label: 'Strong', color: 'bg-[#16A34A] dark:bg-[#22C55E]' };
 }
 
+function formatEndpointShort(ep: EndpointItem | undefined, fallbackId?: string): string {
+  if (!ep) return fallbackId ? truncateId(fallbackId) : '—';
+  if (ep.isBuiltInTestReceiver || ep.deliveryMode === 'test_receiver') {
+    return 'Built-in Test Receiver';
+  }
+  try {
+    const parsed = new URL(ep.url);
+    const path = parsed.pathname === '/' ? '' : parsed.pathname;
+    return `${parsed.host}${path}`;
+  } catch {
+    return ep.url;
+  }
+}
+
+function formatEndpointUrlShort(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const path = parsed.pathname === '/' ? '' : parsed.pathname;
+    return `${parsed.host}${path}`;
+  } catch {
+    return url;
+  }
+}
+
+function formatActivityBucket(bucket: string, range: '24h' | '7d' | '30d'): string {
+  if (range === '24h') {
+    return bucket.slice(11, 16) || bucket;
+  }
+  const parsed = new Date(`${bucket.slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime())) return bucket;
+  return parsed.toLocaleDateString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
+function formatActivityBucketFull(bucket: string, range: '24h' | '7d' | '30d'): string {
+  if (range === '24h') {
+    const datePart = bucket.slice(0, 10);
+    const timePart = bucket.slice(11, 16);
+    const parsed = new Date(`${datePart}T00:00:00Z`);
+    const dayLabel = Number.isNaN(parsed.getTime())
+      ? datePart
+      : parsed.toLocaleDateString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          timeZone: 'UTC',
+        });
+    return timePart ? `${dayLabel}, ${timePart} UTC` : bucket;
+  }
+  return `${formatActivityBucket(bucket, range)} (UTC)`;
+}
+
+function OverviewActivityChart({
+  series,
+  range,
+  mode,
+  loading,
+  onSendTestEvent,
+}: {
+  series: AnalyticsData['series'];
+  range: '24h' | '7d' | '30d';
+  mode: 'volume' | 'outcomes';
+  loading: boolean;
+  onSendTestEvent: () => void;
+}) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
+  if (loading) {
+    return (
+      <div className="h-56 sm:h-60 flex items-end gap-2 px-2 pb-4 pt-6 animate-pulse">
+        {Array.from({ length: 12 }).map((_, idx) => (
+          <div
+            key={idx}
+            className="flex-1 rounded-t bg-[#F4F4F5] dark:bg-[#18181B]"
+            style={{ height: `${24 + ((idx * 19) % 58)}%` }}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  const hasAnyData =
+    series.length > 0 &&
+    series.some((s) => s.events > 0 || s.succeeded > 0 || s.failed > 0 || s.retrying > 0);
+
+  if (!hasAnyData) {
+    const rangeLabel =
+      range === '24h' ? 'last 24 hours' : range === '7d' ? 'last 7 days' : 'last 30 days';
+    return (
+      <div className="h-56 sm:h-60 flex flex-col items-center justify-center text-center px-6">
+        <div className="w-9 h-9 rounded-lg bg-[#F4F4F5] dark:bg-[#18181B] flex items-center justify-center text-[#71717A] dark:text-[#A1A1AA] mb-3">
+          <Activity className="w-4 h-4" />
+        </div>
+        <p className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
+          No activity in the {rangeLabel}
+        </p>
+        <p className="mt-1 text-xs text-[#71717A] dark:text-[#A1A1AA] max-w-sm">
+          Event volume and delivery outcomes will appear here once your workspace receives events.
+        </p>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          className="mt-4"
+          onClick={onSendTestEvent}
+        >
+          <Send className="w-3.5 h-3.5" />
+          Send Test Event
+        </Button>
+      </div>
+    );
+  }
+
+  const width = 760;
+  const height = 224;
+  const padLeft = 40;
+  const padRight = 14;
+  const padTop = 14;
+  const padBottom = 28;
+  const plotW = width - padLeft - padRight;
+  const plotH = height - padTop - padBottom;
+
+  const activeItem = hoverIdx !== null && hoverIdx < series.length ? series[hoverIdx] : null;
+  const labelStride = Math.max(1, Math.ceil(series.length / 7));
+
+  if (mode === 'outcomes') {
+    const maxVal = Math.max(
+      1,
+      ...series.map((s) => s.succeeded + s.failed + s.retrying)
+    );
+    const slotW = plotW / series.length;
+    const barW = Math.max(4, Math.min(28, slotW * 0.52));
+
+    return (
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 min-h-[20px] text-xs">
+          <div className="font-mono tabular-nums text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
+            {activeItem ? (
+              <span className="text-[#09090B] dark:text-[#FAFAFA]">
+                {formatActivityBucketFull(activeItem.bucket, range)} · {activeItem.succeeded} succeeded · {activeItem.retrying} retrying · {activeItem.failed} failed
+              </span>
+            ) : (
+              <span>Hover over any bar for breakdown</span>
+            )}
+          </div>
+          <div className="flex items-center gap-4 text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-[2px] bg-[#16A34A] dark:bg-[#22C55E]" aria-hidden="true" />
+              Succeeded
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-[2px] bg-[#D97706] dark:bg-[#F59E0B]" aria-hidden="true" />
+              Retrying
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-2 h-2 rounded-[2px] bg-[#DC2626] dark:bg-[#EF4444]" aria-hidden="true" />
+              Failed
+            </span>
+          </div>
+        </div>
+
+        <svg
+          viewBox={`0 0 ${width} ${height}`}
+          className="w-full h-56 sm:h-60 overflow-visible"
+          role="img"
+          aria-label="Delivery outcomes chart"
+        >
+          {[0, 0.5, 1].map((frac) => {
+            const y = padTop + plotH * (1 - frac);
+            const label = Math.round(maxVal * frac);
+            return (
+              <g key={frac}>
+                <line
+                  x1={padLeft}
+                  x2={width - padRight}
+                  y1={y}
+                  y2={y}
+                  className="stroke-[#E4E4E7] dark:stroke-[#27272A]"
+                  strokeDasharray={frac === 0 ? undefined : '3 3'}
+                />
+                <text
+                  x={padLeft - 10}
+                  y={y + 3.5}
+                  textAnchor="end"
+                  className="fill-[#71717A] text-[10px] font-mono tabular-nums"
+                >
+                  {label}
+                </text>
+              </g>
+            );
+          })}
+
+          {series.map((item, idx) => {
+            const xCenter = padLeft + (idx + 0.5) * slotW;
+            const succH = (item.succeeded / maxVal) * plotH;
+            const retryH = (item.retrying / maxVal) * plotH;
+            const failH = (item.failed / maxVal) * plotH;
+            const ySucc = padTop + plotH - succH;
+            const yRetry = ySucc - retryH;
+            const yFail = yRetry - failH;
+            const isHovered = hoverIdx === idx;
+            const dimmed = hoverIdx !== null && !isHovered;
+
+            return (
+              <g
+                key={item.bucket}
+                onMouseEnter={() => setHoverIdx(idx)}
+                onMouseLeave={() => setHoverIdx(null)}
+                className="cursor-pointer"
+              >
+                <rect
+                  x={padLeft + idx * slotW}
+                  y={padTop}
+                  width={slotW}
+                  height={plotH}
+                  rx={4}
+                  className={isHovered ? 'fill-[#09090B]/[0.035] dark:fill-white/[0.04]' : 'fill-transparent'}
+                />
+                {succH > 0 && (
+                  <rect
+                    x={xCenter - barW / 2}
+                    y={ySucc}
+                    width={barW}
+                    height={succH}
+                    rx={retryH === 0 && failH === 0 ? 2 : 0}
+                    className="fill-[#16A34A] dark:fill-[#22C55E] transition-opacity duration-150"
+                    opacity={dimmed ? 0.35 : 0.9}
+                  />
+                )}
+                {retryH > 0 && (
+                  <rect
+                    x={xCenter - barW / 2}
+                    y={yRetry}
+                    width={barW}
+                    height={retryH}
+                    rx={failH === 0 ? 2 : 0}
+                    className="fill-[#D97706] dark:fill-[#F59E0B] transition-opacity duration-150"
+                    opacity={dimmed ? 0.35 : 0.9}
+                  />
+                )}
+                {failH > 0 && (
+                  <rect
+                    x={xCenter - barW / 2}
+                    y={yFail}
+                    width={barW}
+                    height={failH}
+                    rx={2}
+                    className="fill-[#DC2626] dark:fill-[#EF4444] transition-opacity duration-150"
+                    opacity={dimmed ? 0.35 : 0.9}
+                  />
+                )}
+                {(idx % labelStride === 0 || idx === series.length - 1) && (
+                  <text
+                    x={xCenter}
+                    y={height - 6}
+                    textAnchor="middle"
+                    className="fill-[#71717A] text-[10px] font-mono tabular-nums"
+                  >
+                    {formatActivityBucket(item.bucket, range)}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+      </div>
+    );
+  }
+
+  const maxVal = Math.max(1, ...series.map((s) => s.events));
+  const points = series.map((s, idx) => {
+    const x =
+      series.length === 1
+        ? padLeft + plotW / 2
+        : padLeft + (idx / (series.length - 1)) * plotW;
+    const y = padTop + plotH - (s.events / maxVal) * plotH;
+    return { x, y, ...s };
+  });
+
+  const linePath = points
+    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+    .join(' ');
+  const areaPath =
+    points.length > 1
+      ? `${linePath} L ${points[points.length - 1].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} L ${points[0].x.toFixed(1)} ${(padTop + plotH).toFixed(1)} Z`
+      : '';
+  const hitW = points.length > 1 ? Math.max(18, plotW / (points.length - 1)) : 60;
+  const activePoint = hoverIdx !== null && hoverIdx < points.length ? points[hoverIdx] : null;
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 min-h-[20px] text-[11px] font-mono tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
+        {activePoint ? (
+          <span className="text-[#09090B] dark:text-[#FAFAFA]">
+            {formatActivityBucketFull(activePoint.bucket, range)} · {activePoint.events} event{activePoint.events === 1 ? '' : 's'}
+            {activePoint.succeeded + activePoint.failed > 0
+              ? ` · ${activePoint.succeeded} ok · ${activePoint.failed} failed`
+              : ''}
+          </span>
+        ) : (
+          <span>Hover over any point for details</span>
+        )}
+      </div>
+
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full h-56 sm:h-60 overflow-visible"
+        role="img"
+        aria-label="Event volume chart"
+      >
+        <defs>
+          <linearGradient id="overview-volume-fill" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="currentColor" stopOpacity="0.11" />
+            <stop offset="100%" stopColor="currentColor" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+
+        {[0, 0.5, 1].map((frac) => {
+          const y = padTop + plotH * (1 - frac);
+          const label = Math.round(maxVal * frac);
+          return (
+            <g key={frac}>
+              <line
+                x1={padLeft}
+                x2={width - padRight}
+                y1={y}
+                y2={y}
+                className="stroke-[#E4E4E7] dark:stroke-[#27272A]"
+                strokeDasharray={frac === 0 ? undefined : '3 3'}
+              />
+              <text
+                x={padLeft - 10}
+                y={y + 3.5}
+                textAnchor="end"
+                className="fill-[#71717A] text-[10px] font-mono tabular-nums"
+              >
+                {label}
+              </text>
+            </g>
+          );
+        })}
+
+        {areaPath && (
+          <path
+            d={areaPath}
+            fill="url(#overview-volume-fill)"
+            className="text-[#09090B] dark:text-[#FAFAFA]"
+          />
+        )}
+        {points.length > 1 && (
+          <path
+            d={linePath}
+            fill="none"
+            className="stroke-[#09090B] dark:stroke-[#FAFAFA]"
+            strokeWidth="1.75"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          />
+        )}
+
+        {activePoint && (
+          <line
+            x1={activePoint.x}
+            x2={activePoint.x}
+            y1={padTop}
+            y2={padTop + plotH}
+            className="stroke-[#A1A1AA] dark:stroke-[#52525B]"
+            strokeDasharray="2 3"
+          />
+        )}
+
+        {points.map((p, idx) => {
+          const isHovered = hoverIdx === idx;
+          return (
+            <g
+              key={p.bucket}
+              onMouseEnter={() => setHoverIdx(idx)}
+              onMouseLeave={() => setHoverIdx(null)}
+              className="cursor-pointer"
+            >
+              <rect
+                x={p.x - hitW / 2}
+                y={padTop}
+                width={hitW}
+                height={plotH}
+                fill="transparent"
+              />
+              <circle
+                cx={p.x}
+                cy={p.y}
+                r={isHovered ? 4.5 : points.length <= 16 ? 2.5 : 0}
+                className="fill-[#09090B] dark:fill-[#FAFAFA] stroke-white dark:stroke-[#111114] transition-opacity duration-150"
+                strokeWidth="1.75"
+              />
+              {(idx % labelStride === 0 || idx === points.length - 1) && (
+                <text
+                  x={p.x}
+                  y={height - 6}
+                  textAnchor={
+                    idx === 0 && points.length > 1
+                      ? 'start'
+                      : idx === points.length - 1 && points.length > 1
+                        ? 'end'
+                        : 'middle'
+                  }
+                  className="fill-[#71717A] text-[10px] font-mono tabular-nums"
+                >
+                  {formatActivityBucket(p.bucket, range)}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+}
+
 export function DashboardOverviewView({
   workspace,
   userName,
@@ -101,9 +523,11 @@ export function DashboardOverviewView({
   onSelectEndpoint?: (id: string) => void;
 }) {
   const [range, setRange] = useState<'24h' | '7d' | '30d'>('7d');
+  const [chartMode, setChartMode] = useState<'volume' | 'outcomes'>('volume');
   const [analytics, setAnalytics] = useState<AnalyticsData | null>(null);
   const [recentEvents, setRecentEvents] = useState<EventItem[]>([]);
   const [recentDeliveries, setRecentDeliveries] = useState<DeliveryItem[]>([]);
+  const [failedDeliveries, setFailedDeliveries] = useState<DeliveryItem[]>([]);
   const [endpoints, setEndpoints] = useState<EndpointItem[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -149,16 +573,32 @@ export function DashboardOverviewView({
     try {
       const hours = range === '24h' ? 24 : range === '7d' ? 24 * 7 : 24 * 30;
       const from = new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
-      const [a, ev, del, epRes, keyRes] = await Promise.all([
+      const [a, ev, del, failedRes, dlqRes, epRes, keyRes] = await Promise.all([
         apiRequest<AnalyticsData>(`/analytics/overview?from=${encodeURIComponent(from)}`),
-        apiRequest<{ items: EventItem[] }>('/events?limit=6'),
-        apiRequest<{ items: DeliveryItem[] }>('/deliveries?limit=6'),
+        apiRequest<{ items: EventItem[] }>('/events?limit=8'),
+        apiRequest<{ items: DeliveryItem[] }>('/deliveries?limit=30'),
+        apiRequest<{ items: DeliveryItem[] }>('/deliveries?status=failed&limit=4').catch(() => ({
+          items: [] as DeliveryItem[],
+        })),
+        apiRequest<{ items: DeliveryItem[] }>('/deliveries?status=dlq&limit=4').catch(() => ({
+          items: [] as DeliveryItem[],
+        })),
         apiRequest<{ items: EndpointItem[] }>('/endpoints'),
         apiRequest<{ items: ApiKeyItem[] }>('/api-keys').catch(() => ({ items: [] as ApiKeyItem[] })),
       ]);
+
+      const mergedFailedMap = new Map<string, DeliveryItem>();
+      for (const item of [...dlqRes.items, ...failedRes.items]) {
+        mergedFailedMap.set(item.id, item);
+      }
+      const mergedFailed = Array.from(mergedFailedMap.values())
+        .sort((x, y) => Date.parse(y.updatedAt || y.createdAt) - Date.parse(x.updatedAt || x.createdAt))
+        .slice(0, 3);
+
       setAnalytics(a);
       setRecentEvents(ev.items);
       setRecentDeliveries(del.items);
+      setFailedDeliveries(mergedFailed);
       setEndpoints(epRes.items);
       setApiKeys(keyRes.items);
     } catch (err) {
@@ -173,7 +613,21 @@ export function DashboardOverviewView({
   }, [load, workspace.id]);
 
   const ov = analytics?.overview;
-  const firstName = userName?.split(' ')[0];
+  const firstName = userName?.trim().split(/\s+/)[0];
+  const rangeLabel =
+    range === '24h' ? 'last 24h' : range === '7d' ? 'last 7 days' : 'last 30 days';
+
+  const endpointById = new Map<string, EndpointItem>();
+  for (const ep of endpoints) {
+    endpointById.set(ep.id, ep);
+  }
+
+  const deliveriesByEventId = new Map<string, DeliveryItem[]>();
+  for (const del of recentDeliveries) {
+    const existing = deliveriesByEventId.get(del.eventId) || [];
+    existing.push(del);
+    deliveriesByEventId.set(del.eventId, existing);
+  }
 
   const activeEndpointsCount = endpoints.filter((e) => e.status === 'enabled').length;
   const activeApiKeysCount = apiKeys.filter((k) => !k.revokedAt).length;
@@ -183,11 +637,23 @@ export function DashboardOverviewView({
   const hasSuccessfulDelivery =
     (ov?.succeededDeliveries ?? 0) > 0 ||
     recentDeliveries.some((d) => d.status === 'succeeded');
-  const hasTestReceiver = endpoints.some((e) => e.isBuiltInTestReceiver || e.deliveryMode === 'test_receiver');
-  const hasVerifiedDelivery = endpoints.some((e) => e.lastSuccessfulDeliveryAt !== null);
+
+  const isBrandNewWorkspace =
+    !loading &&
+    !loadError &&
+    !hasAnyEndpoint &&
+    !hasIngestedEvent &&
+    recentDeliveries.length === 0 &&
+    (ov?.totalDeliveries ?? 0) === 0;
+
+  const failedCount = ov?.failedDeliveries ?? 0;
+  const dlqCount = ov?.dlqDeliveries ?? 0;
+  const showFailedAttention =
+    !loading && (failedDeliveries.length > 0 || failedCount > 0 || dlqCount > 0);
 
   const setupSteps: Array<{
     id: string;
+    step: string;
     title: string;
     detail: string;
     done: boolean;
@@ -196,53 +662,38 @@ export function DashboardOverviewView({
   }> = [
     {
       id: 'endpoint',
-      title: 'Add a webhook endpoint',
+      step: '01',
+      title: 'Create an endpoint',
       detail: hasAnyEndpoint
-        ? `${activeEndpointsCount} active of ${endpoints.length}`
-        : 'HTTPS URL, Local Agent, or Test Receiver.',
+        ? `${activeEndpointsCount} active of ${endpoints.length} configured`
+        : 'Add an HTTPS destination, Local Agent, or built-in Test Receiver.',
       done: hasAnyEndpoint,
-      ctaLabel: hasAnyEndpoint ? 'Manage' : 'Create',
+      ctaLabel: hasAnyEndpoint ? 'Manage endpoints' : 'Create Endpoint',
       route: hasAnyEndpoint ? 'endpoints' : 'endpoint-create',
     },
     {
       id: 'apikey',
-      title: 'Create an API key',
+      step: '02',
+      title: 'Generate an API key',
       detail: hasActiveApiKey
-        ? `${activeApiKeysCount} active key${activeApiKeysCount === 1 ? '' : 's'}`
-        : 'Authenticate POST /api/v1/events requests.',
+        ? `${activeApiKeysCount} active key${activeApiKeysCount === 1 ? '' : 's'} ready`
+        : 'Create a key to authenticate POST /api/v1/events requests.',
       done: hasActiveApiKey,
-      ctaLabel: hasActiveApiKey ? 'View' : 'Create',
+      ctaLabel: hasActiveApiKey ? 'View keys' : 'Create API Key',
       route: 'api-keys',
     },
     {
       id: 'event',
+      step: '03',
       title: 'Send your first event',
-      detail: hasIngestedEvent
-        ? `${(ov?.totalEvents ?? recentEvents.length).toLocaleString()} ingested`
-        : 'Emit an event like order.created.',
-      done: hasIngestedEvent,
-      ctaLabel: hasIngestedEvent ? 'Explorer' : 'Send',
-      route: 'events',
-    },
-    {
-      id: 'delivery',
-      title: 'Confirm a 2xx delivery',
       detail: hasSuccessfulDelivery
-        ? `${(ov?.succeededDeliveries ?? 1).toLocaleString()} delivered`
-        : 'Inspect outbound delivery attempts.',
-      done: hasSuccessfulDelivery,
-      ctaLabel: 'Deliveries',
-      route: 'deliveries',
-    },
-    {
-      id: 'verify',
-      title: 'Verify HMAC signatures',
-      detail: hasVerifiedDelivery && hasTestReceiver
-        ? 'Live signature verification ready.'
-        : 'Verify X-Zenvoket-Signature headers.',
-      done: hasVerifiedDelivery,
-      ctaLabel: hasTestReceiver ? 'Inspector' : 'Docs',
-      route: hasTestReceiver ? 'test-receiver' : 'docs',
+        ? `${(ov?.succeededDeliveries ?? 1).toLocaleString()} delivered successfully`
+        : hasIngestedEvent
+          ? `${(ov?.totalEvents ?? recentEvents.length).toLocaleString()} ingested — confirm delivery status`
+          : 'Send a sample event like order.created and inspect its delivery.',
+      done: hasIngestedEvent && hasSuccessfulDelivery,
+      ctaLabel: hasIngestedEvent ? 'View Deliveries' : 'Send Test Event',
+      route: hasIngestedEvent ? 'deliveries' : 'events',
     },
   ];
   const completedStepsCount = setupSteps.filter((s) => s.done).length;
@@ -257,381 +708,600 @@ export function DashboardOverviewView({
       {loadError && (
         <div
           role="alert"
-          className="rounded-lg border border-[#DC2626]/30 bg-[#DC2626]/5 px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#F87171] flex items-center justify-between gap-3"
+          className="rounded-xl border border-[#DC2626]/30 bg-[#FEF2F2]/70 dark:bg-[#DC2626]/10 px-4 py-3 text-xs text-[#DC2626] dark:text-[#F87171] flex flex-wrap items-center justify-between gap-3"
         >
-          <span>Unable to refresh metrics: {loadError}</span>
+          <span>Unable to refresh overview data: {loadError}</span>
           <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
             Retry
           </Button>
         </div>
       )}
 
+      {/* Workspace Header */}
       <PageHeader
         title={firstName ? `Welcome back, ${firstName}` : workspace.name}
-        description={`${workspace.name} · ${workspace.role}`}
+        description={
+          <span className="inline-flex flex-wrap items-center gap-2 text-xs sm:text-sm text-[#71717A] dark:text-[#A1A1AA]">
+            <span>{workspace.name}</span>
+            <span aria-hidden="true">·</span>
+            <span>{workspace.role}</span>
+          </span>
+        }
         actions={
-          <>
-            <SegmentedControl
-              value={range}
-              onChange={setRange}
-              options={[
-                { value: '24h', label: '24h' },
-                { value: '7d', label: '7d' },
-                { value: '30d', label: '30d' },
-              ]}
-            />
+          <div className="flex items-center gap-2">
             <Button
               type="button"
               variant="ghost"
               size="sm"
               aria-label="Refresh overview"
               onClick={() => void load()}
+              className="w-8 px-0"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </Button>
             <Button
               type="button"
-              variant="primary"
+              variant={hasAnyEndpoint ? 'secondary' : 'primary'}
+              size="sm"
+              onClick={() => onNavigate('endpoint-create')}
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Create Endpoint
+            </Button>
+            <Button
+              type="button"
+              variant={hasAnyEndpoint ? 'primary' : 'secondary'}
               size="sm"
               onClick={() => onNavigate('events')}
             >
               <Send className="w-3.5 h-3.5" />
-              Send Event
+              Send Test Event
             </Button>
-          </>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => onNavigate('deliveries')}
+              className="hidden sm:inline-flex"
+            >
+              View Deliveries
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Button>
+          </div>
         }
       />
 
-      {/* Setup Checklist (auto-collapses once completed) */}
-      {!loading && (
-        !checklistExpanded ? (
-          <div className="flex items-center justify-between rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#111114] px-4 py-2.5 text-xs">
-            <span className="text-[#52525B] dark:text-[#A1A1AA]">
-              Setup guide ·{' '}
-              <span className="font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-                {completedStepsCount}/{setupSteps.length}
-              </span>{' '}
-              complete
-            </span>
-            <button
-              type="button"
-              onClick={() => setChecklistState('expanded')}
-              className="inline-flex items-center gap-1 font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline cursor-pointer"
-            >
-              <ChevronDown className="w-3.5 h-3.5" />
-              Show
-            </button>
-          </div>
-        ) : (
-          <Card className="p-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
-              <div className="flex items-center gap-2.5">
-                <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                  Getting started
-                </h2>
-                <span className="text-xs font-mono tabular-nums text-[#71717A]">
-                  {completedStepsCount}/{setupSteps.length}
-                </span>
-              </div>
-              <div className="flex items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => onNavigate('docs')}
-                  className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
-                >
-                  Docs
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setChecklistState('collapsed')}
-                  className="inline-flex items-center gap-1 text-xs text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
-                >
-                  <ChevronUp className="w-3.5 h-3.5" />
-                  Hide
-                </button>
-              </div>
-            </div>
+      {/* Mobile View Deliveries link so all 3 quick actions remain reachable on small viewports */}
+      <div className="flex sm:hidden">
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          onClick={() => onNavigate('deliveries')}
+          className="w-full"
+        >
+          View Deliveries
+          <ArrowRight className="w-3.5 h-3.5" />
+        </Button>
+      </div>
 
-            <div className="h-1 w-full rounded-full bg-[#E4E4E7] dark:bg-[#27272A] overflow-hidden mb-4">
-              <div
-                className="h-full bg-[#09090B] dark:bg-[#FAFAFA] transition-all duration-300"
-                style={{ width: `${setupProgressPct}%` }}
-              />
-            </div>
-
-            <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A] sm:divide-y-0 sm:grid sm:grid-cols-2 xl:grid-cols-5 sm:gap-x-6 sm:gap-y-4">
-              {setupSteps.map((step) => (
-                <div key={step.id} className="py-3 sm:py-0 flex items-start gap-2.5">
-                  {step.done ? (
-                    <CheckCircle2 className="w-4 h-4 text-[#16A34A] dark:text-[#22C55E] shrink-0 mt-0.5" />
-                  ) : (
-                    <Circle className="w-4 h-4 text-[#A1A1AA] dark:text-[#52525B] shrink-0 mt-0.5" />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p
-                      className={`text-xs font-medium ${
-                        step.done
-                          ? 'text-[#71717A] line-through decoration-[#A1A1AA]'
-                          : 'text-[#09090B] dark:text-[#FAFAFA]'
-                      }`}
-                    >
-                      {step.title}
-                    </p>
-                    <p className="text-[11px] text-[#71717A] mt-0.5 leading-relaxed">{step.detail}</p>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate(step.route)}
-                      className="mt-1 text-[11px] font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline cursor-pointer"
-                    >
-                      {step.ctaLabel} →
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Card>
-        )
-      )}
-
-      {/* 4 Primary KPI Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Unified KPI Metric Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-[#E4E4E7] dark:bg-[#27272A] rounded-xl border border-[#E4E4E7] dark:border-[#27272A] overflow-hidden">
         {[
           {
-            label: `Events (${range})`,
+            label: 'Total Events',
             value: ov ? ov.totalEvents.toLocaleString() : '—',
-            sub: `${ov?.totalDeliveries.toLocaleString() ?? 0} deliveries`,
+            sub: `In ${rangeLabel}`,
             tone: 'text-[#09090B] dark:text-[#FAFAFA]',
+            onClick: () => onNavigate('events'),
           },
           {
-            label: 'Success rate',
-            value: ov ? `${ov.successRatePercent}%` : '—',
-            sub: `${ov?.succeededDeliveries.toLocaleString() ?? 0} delivered`,
-            tone:
-              ov && ov.totalDeliveries > 0 && ov.successRatePercent < 95
-                ? 'text-[#D97706] dark:text-[#FBBF24]'
-                : 'text-[#09090B] dark:text-[#FAFAFA]',
-          },
-          {
-            label: 'Avg latency',
-            value: ov ? `${ov.avgLatencyMs} ms` : '—',
-            sub: `P95 ${ov?.p95LatencyMs ?? 0} ms`,
+            label: 'Successful Deliveries',
+            value: ov ? ov.succeededDeliveries.toLocaleString() : '—',
+            sub:
+              ov && ov.totalDeliveries > 0
+                ? `${ov.successRatePercent}% success rate`
+                : 'No deliveries yet',
             tone: 'text-[#09090B] dark:text-[#FAFAFA]',
+            onClick: () => onNavigate('deliveries'),
           },
           {
-            label: 'Failed / DLQ',
+            label: 'Failed Deliveries',
             value: ov ? ov.failedDeliveries.toLocaleString() : '—',
-            sub: `${ov?.dlqDeliveries ?? 0} in DLQ`,
+            sub: dlqCount > 0 ? `${dlqCount.toLocaleString()} in DLQ` : 'No items in DLQ',
             tone:
-              (ov?.failedDeliveries ?? 0) > 0
+              failedCount > 0
                 ? 'text-[#DC2626] dark:text-[#F87171]'
                 : 'text-[#09090B] dark:text-[#FAFAFA]',
+            onClick: () => onNavigate(dlqCount > 0 ? 'dlq' : 'deliveries'),
+          },
+          {
+            label: 'Active Endpoints',
+            value: activeEndpointsCount.toLocaleString(),
+            sub: `${endpoints.length} total configured`,
+            tone: 'text-[#09090B] dark:text-[#FAFAFA]',
+            onClick: () => onNavigate('endpoints'),
           },
         ].map((kpi) => (
-          <Card key={kpi.label} className="p-5">
-            <p className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">{kpi.label}</p>
-            <p className={`mt-2 text-2xl font-semibold font-mono tabular-nums tracking-tight ${kpi.tone}`}>
+          <button
+            key={kpi.label}
+            type="button"
+            onClick={kpi.onClick}
+            className="group text-left bg-white dark:bg-[#111114] hover:bg-[#FAFAFA] dark:hover:bg-[#151519] p-5 transition-colors duration-150 cursor-pointer"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">
+                {kpi.label}
+              </span>
+              <ArrowUpRight className="w-3.5 h-3.5 text-[#A1A1AA] opacity-0 group-hover:opacity-100 transition-opacity duration-150 shrink-0" />
+            </div>
+            <p className={`mt-2.5 text-2xl sm:text-[28px] font-semibold font-mono tabular-nums tracking-tight leading-none ${kpi.tone}`}>
               {loading ? '—' : kpi.value}
             </p>
-            <p className="mt-1 text-xs font-mono tabular-nums text-[#71717A]">{kpi.sub}</p>
-          </Card>
+            <p className="mt-2 text-xs text-[#71717A] dark:text-[#A1A1AA] tabular-nums">
+              {loading ? 'Loading…' : kpi.sub}
+            </p>
+          </button>
         ))}
       </div>
 
-      {/* Charts Row */}
-      <div className="grid lg:grid-cols-2 gap-6">
-        <Card className="p-5">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-              Event volume
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('events')}
-              className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
-            >
-              View events
-            </button>
-          </div>
-          <EventVolumeChart series={analytics?.series || []} />
-        </Card>
-
-        <Card className="p-5">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-              Delivery outcomes
-            </h2>
-            <button
-              type="button"
-              onClick={() => onNavigate('analytics')}
-              className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
-            >
-              Full analytics
-            </button>
-          </div>
-          <ThroughputChart series={analytics?.series || []} />
-        </Card>
-      </div>
-
-      {/* Recent Activity */}
-      <div className="grid lg:grid-cols-2 gap-6">
+      {/* Focused Onboarding for Brand-New Workspaces */}
+      {isBrandNewWorkspace ? (
         <Card className="overflow-hidden">
-          <CardHeader
-            title="Recent events"
-            actions={
-              <button
+          <div className="p-6 sm:p-8 border-b border-[#E4E4E7] dark:border-[#27272A]">
+            <div className="max-w-2xl">
+              <h2 className="text-lg font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                Set up webhook delivery in three steps
+              </h2>
+              <p className="mt-1.5 text-sm text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
+                Send events once to Zenvoket and we handle signed delivery, retries, and tracking.
+                Start by registering your first endpoint or using the built-in Test Receiver.
+              </p>
+            </div>
+            <div className="mt-5 flex flex-wrap items-center gap-3">
+              <Button
                 type="button"
-                onClick={() => onNavigate('events')}
-                className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
+                variant="primary"
+                onClick={() => onNavigate('endpoint-create')}
               >
-                View all
-              </button>
-            }
-          />
-          {loading ? (
-            <SkeletonRows rows={4} cols={3} />
-          ) : recentEvents.length === 0 ? (
-            <EmptyState
-              icon={Send}
-              title="No events yet"
-              description="Send an event via POST /api/v1/events or the event composer."
-              actionLabel="Go to Events"
-              onAction={() => onNavigate('events')}
-            />
-          ) : (
-            <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
-              {recentEvents.map((ev) => (
+                <Plus className="w-4 h-4" />
+                Create Endpoint
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => onNavigate('docs')}
+              >
+                Read Quickstart Docs
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-[#E4E4E7] dark:divide-[#27272A]">
+            {setupSteps.map((step) => (
+              <div key={step.id} className="p-6 flex flex-col justify-between gap-4">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-3">
+                    <span className="text-xs font-mono tabular-nums text-[#71717A]">
+                      {step.step}
+                    </span>
+                    {step.done ? (
+                      <CheckCircle2 className="w-4 h-4 text-[#16A34A] dark:text-[#22C55E]" />
+                    ) : (
+                      <Circle className="w-4 h-4 text-[#D4D4D8] dark:text-[#3F3F46]" />
+                    )}
+                  </div>
+                  <h3 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                    {step.title}
+                  </h3>
+                  <p className="mt-1 text-xs text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
+                    {step.detail}
+                  </p>
+                </div>
                 <button
-                  key={ev.id}
                   type="button"
-                  onClick={() => onSelectEvent(ev.id)}
-                  className="w-full text-left px-5 py-3 hover:bg-[#F4F4F5]/70 dark:hover:bg-[#18181B] flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                  onClick={() => onNavigate(step.route)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline w-fit cursor-pointer"
                 >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium font-mono text-[#09090B] dark:text-[#FAFAFA] truncate">
-                      {ev.type}
-                    </p>
-                    <p
-                      className="text-xs font-mono text-[#71717A] mt-0.5 truncate"
-                      title={formatFullTimestamp(ev.createdAt)}
+                  {step.ctaLabel}
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      ) : (
+        <>
+          {/* Failed Deliveries Attention Callout (only shown when failures exist) */}
+          {showFailedAttention && (
+            <div className="rounded-xl border border-[#DC2626]/25 dark:border-[#EF4444]/30 bg-[#FEF2F2]/60 dark:bg-[#DC2626]/[0.07] overflow-hidden">
+              <div className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-[#DC2626] dark:text-[#F87171] shrink-0" />
+                  <p className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
+                    {failedCount > 0
+                      ? `${failedCount.toLocaleString()} failed ${failedCount === 1 ? 'delivery needs' : 'deliveries need'} attention`
+                      : 'Failed deliveries need attention'}
+                    {dlqCount > 0 && (
+                      <span className="font-normal text-[#52525B] dark:text-[#A1A1AA]">
+                        {' '}· {dlqCount.toLocaleString()} in DLQ
+                      </span>
+                    )}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 text-xs shrink-0">
+                  {dlqCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('dlq')}
+                      className="font-medium text-[#DC2626] dark:text-[#F87171] hover:underline cursor-pointer whitespace-nowrap"
                     >
-                      {truncateId(ev.id)} · {formatRelativeTime(ev.createdAt)}
-                    </p>
-                  </div>
-                  <StatusText status={ev.status} />
-                </button>
-              ))}
-            </div>
-          )}
-        </Card>
-
-        <Card className="overflow-hidden">
-          <CardHeader
-            title="Recent deliveries"
-            actions={
-              <button
-                type="button"
-                onClick={() => onNavigate('deliveries')}
-                className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
-              >
-                View all
-              </button>
-            }
-          />
-          {loading ? (
-            <SkeletonRows rows={4} cols={3} />
-          ) : recentDeliveries.length === 0 ? (
-            <EmptyState
-              icon={Activity}
-              title="No deliveries yet"
-              description="Add an endpoint, then send an event to trigger outbound delivery."
-              actionLabel="Add endpoint"
-              onAction={() => onNavigate('endpoint-create')}
-            />
-          ) : (
-            <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
-              {recentDeliveries.map((del) => (
-                <button
-                  key={del.id}
-                  type="button"
-                  onClick={() => onSelectDelivery(del.id)}
-                  className="w-full text-left px-5 py-3 hover:bg-[#F4F4F5]/70 dark:hover:bg-[#18181B] flex items-center justify-between gap-3 transition-colors cursor-pointer"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium font-mono text-[#09090B] dark:text-[#FAFAFA] truncate">
-                      {del.eventType}
-                    </p>
-                    <p className="text-xs font-mono text-[#71717A] mt-0.5 truncate">
-                      {truncateId(del.id)} · {del.attemptCount}/{del.maxAttempts} attempts
-                      {del.lastHttpStatus ? ` · HTTP ${del.lastHttpStatus}` : ''}
-                    </p>
-                  </div>
-                  <StatusText status={del.status} />
-                </button>
-              ))}
-            </div>
-          )}
-        </Card>
-      </div>
-
-      {/* Endpoint Health */}
-      <Card className="overflow-hidden">
-        <CardHeader
-          title="Endpoint health"
-          actions={
-            <button
-              type="button"
-              onClick={() => onNavigate('endpoints')}
-              className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
-            >
-              Manage endpoints
-            </button>
-          }
-        />
-        {loading ? (
-          <SkeletonRows rows={3} cols={4} />
-        ) : !analytics?.endpointHealth.length ? (
-          <EmptyState
-            icon={Webhook}
-            title="No endpoint telemetry yet"
-            description="Success rates and latency appear after deliveries run."
-          />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="text-xs text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
-                <tr>
-                  <th className="py-2.5 px-5 font-medium">Destination</th>
-                  <th className="py-2.5 px-4 font-medium">Circuit</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Success</th>
-                  <th className="py-2.5 px-5 font-medium text-right">Avg latency</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
-                {analytics.endpointHealth.slice(0, 6).map((ep) => (
-                  <tr
-                    key={ep.endpointId}
-                    onClick={() => onSelectEndpoint?.(ep.endpointId)}
-                    className="hover:bg-[#F4F4F5]/70 dark:hover:bg-[#18181B] cursor-pointer transition-colors"
+                      Open DLQ
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('deliveries')}
+                    className="font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline cursor-pointer whitespace-nowrap"
                   >
-                    <td className="py-3 px-5 font-mono text-xs text-[#09090B] dark:text-[#FAFAFA] max-w-md truncate">
-                      {ep.url}
-                    </td>
-                    <td className="py-3 px-4">
-                      <StatusText status={ep.circuitState} />
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs tabular-nums text-right text-[#09090B] dark:text-[#FAFAFA]">
-                      {ep.successRatePercent}% ({ep.succeeded}/{ep.total})
-                    </td>
-                    <td className="py-3 px-5 font-mono text-xs tabular-nums text-right text-[#71717A]">
-                      {ep.avgLatencyMs} ms
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+                    Review deliveries →
+                  </button>
+                </div>
+              </div>
+
+              {failedDeliveries.length > 0 && (
+                <div className="border-t border-[#DC2626]/15 dark:border-[#EF4444]/20 divide-y divide-[#DC2626]/15 dark:divide-[#EF4444]/15 bg-white/70 dark:bg-[#111114]/60">
+                  {failedDeliveries.map((del) => {
+                    const ep = endpointById.get(del.endpointId);
+                    return (
+                      <button
+                        key={del.id}
+                        type="button"
+                        onClick={() => onSelectDelivery(del.id)}
+                        className="w-full text-left px-5 py-2.5 hover:bg-[#FEF2F2]/60 dark:hover:bg-[#DC2626]/10 flex items-center justify-between gap-4 transition-colors duration-150 cursor-pointer"
+                      >
+                        <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                          <span className="font-mono font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
+                            {del.eventType}
+                          </span>
+                          <span className="text-[#A1A1AA]" aria-hidden="true">→</span>
+                          <span className="font-mono text-[#52525B] dark:text-[#A1A1AA] truncate max-w-[240px]">
+                            {formatEndpointShort(ep, del.endpointId)}
+                          </span>
+                          {del.lastHttpStatus ? (
+                            <span className="font-mono text-[#DC2626] dark:text-[#F87171]">
+                              HTTP {del.lastHttpStatus}
+                            </span>
+                          ) : del.lastError ? (
+                            <span className="text-[#DC2626] dark:text-[#F87171] truncate max-w-[220px]">
+                              {del.lastError}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <span className="hidden sm:inline text-xs font-mono tabular-nums text-[#71717A]">
+                            {formatRelativeTime(del.updatedAt || del.createdAt)}
+                          </span>
+                          <StatusText status={del.status} />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Event Activity Chart */}
+          <Card className="p-5 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-4 mb-5">
+              <div>
+                <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                  Event activity
+                </h2>
+                <p className="mt-1 text-xs text-[#71717A] dark:text-[#A1A1AA] font-mono tabular-nums">
+                  {ov
+                    ? `${ov.totalEvents.toLocaleString()} events · ${ov.succeededDeliveries.toLocaleString()} delivered · ${ov.avgLatencyMs} ms avg latency`
+                    : `Metrics for the ${rangeLabel}`}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <SegmentedControl
+                  value={chartMode}
+                  onChange={setChartMode}
+                  options={[
+                    { value: 'volume', label: 'Volume' },
+                    { value: 'outcomes', label: 'Outcomes' },
+                  ]}
+                />
+                <SegmentedControl
+                  value={range}
+                  onChange={setRange}
+                  options={[
+                    { value: '24h', label: '24h' },
+                    { value: '7d', label: '7d' },
+                    { value: '30d', label: '30d' },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <OverviewActivityChart
+              series={analytics?.series || []}
+              range={range}
+              mode={chartMode}
+              loading={loading}
+              onSendTestEvent={() => onNavigate('events')}
+            />
+          </Card>
+
+          {/* Recent Events Table */}
+          <Card className="overflow-hidden">
+            <CardHeader
+              title="Recent events"
+              description="Latest ingested events with target endpoint and delivery outcome"
+              actions={
+                <button
+                  type="button"
+                  onClick={() => onNavigate('events')}
+                  className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
+                >
+                  View all
+                </button>
+              }
+            />
+            {loading ? (
+              <SkeletonRows rows={5} cols={4} />
+            ) : recentEvents.length === 0 ? (
+              <EmptyState
+                icon={Send}
+                title="No events yet"
+                description="Send an event to POST /api/v1/events or use the event composer to see activity here."
+                actionLabel="Send Test Event"
+                onAction={() => onNavigate('events')}
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="hidden sm:table-header-group text-xs text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
+                    <tr>
+                      <th className="py-2.5 px-5 font-medium">Event</th>
+                      <th className="py-2.5 px-4 font-medium">Endpoint</th>
+                      <th className="py-2.5 px-4 font-medium">Timestamp</th>
+                      <th className="py-2.5 px-5 font-medium text-right">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
+                    {recentEvents.map((ev) => {
+                      const matchedDeliveries = deliveriesByEventId.get(ev.id) || [];
+                      const firstDelivery = matchedDeliveries[0];
+                      const matchedEndpoint = firstDelivery
+                        ? endpointById.get(firstDelivery.endpointId)
+                        : undefined;
+                      const endpointLabel =
+                        matchedDeliveries.length > 1
+                          ? `${matchedDeliveries.length} endpoints`
+                          : matchedDeliveries.length === 1
+                            ? formatEndpointShort(matchedEndpoint, firstDelivery.endpointId)
+                            : 'No matching endpoint';
+                      const displayStatus =
+                        matchedDeliveries.length === 1 ? firstDelivery.status : ev.status;
+
+                      return (
+                        <tr
+                          key={ev.id}
+                          tabIndex={0}
+                          onClick={() => onSelectEvent(ev.id)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onSelectEvent(ev.id);
+                            }
+                          }}
+                          className="group hover:bg-[#F4F4F5]/70 dark:hover:bg-[#18181B] cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:bg-[#F4F4F5] dark:focus-visible:bg-[#18181B]"
+                        >
+                          <td className="py-3 px-5">
+                            <p className="font-mono text-xs sm:text-sm font-medium text-[#09090B] dark:text-[#FAFAFA] truncate max-w-[260px]">
+                              {ev.type}
+                            </p>
+                            <p className="sm:hidden mt-0.5 text-xs font-mono text-[#71717A] truncate max-w-[240px]">
+                              {endpointLabel} · {formatRelativeTime(ev.createdAt)}
+                            </p>
+                          </td>
+                          <td
+                            className="hidden sm:table-cell py-3 px-4 font-mono text-xs text-[#52525B] dark:text-[#A1A1AA] max-w-[260px] truncate"
+                            title={matchedEndpoint?.url || endpointLabel}
+                          >
+                            {endpointLabel}
+                          </td>
+                          <td
+                            className="hidden sm:table-cell py-3 px-4 font-mono text-xs tabular-nums text-[#71717A] whitespace-nowrap"
+                            title={formatFullTimestamp(ev.createdAt)}
+                          >
+                            {formatRelativeTime(ev.createdAt)}
+                          </td>
+                          <td className="py-3 px-5 text-right whitespace-nowrap">
+                            <span className="inline-flex items-center justify-end gap-2">
+                              <StatusText status={displayStatus} />
+                              <ChevronRight className="w-3.5 h-3.5 text-[#A1A1AA] opacity-0 group-hover:opacity-100 transition-opacity duration-150 hidden sm:inline-block" />
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+
+          {/* Compact Collapsible Setup Progress (shown only while incomplete or explicitly expanded) */}
+          {!loading && !loadError && (!allStepsComplete || checklistOverride === 'expanded') && (
+            !checklistExpanded ? (
+              <div className="flex items-center justify-between rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#111114] px-4 py-2.5 text-xs">
+                <span className="text-[#52525B] dark:text-[#A1A1AA]">
+                  Setup progress ·{' '}
+                  <span className="font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
+                    {completedStepsCount}/{setupSteps.length}
+                  </span>{' '}
+                  complete
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setChecklistState('expanded')}
+                  className="inline-flex items-center gap-1 font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline cursor-pointer"
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                  Show
+                </button>
+              </div>
+            ) : (
+              <Card className="p-5">
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                  <div className="flex items-center gap-2.5">
+                    <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                      Setup progress
+                    </h2>
+                    <span className="text-xs font-mono tabular-nums text-[#71717A]">
+                      {completedStepsCount}/{setupSteps.length}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('docs')}
+                      className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
+                    >
+                      Docs
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChecklistState('collapsed')}
+                      className="inline-flex items-center gap-1 text-xs text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
+                    >
+                      <ChevronUp className="w-3.5 h-3.5" />
+                      Hide
+                    </button>
+                  </div>
+                </div>
+
+                <div className="h-1 w-full rounded-full bg-[#E4E4E7] dark:bg-[#27272A] overflow-hidden mb-4">
+                  <div
+                    className="h-full bg-[#09090B] dark:bg-[#FAFAFA] transition-all duration-300"
+                    style={{ width: `${setupProgressPct}%` }}
+                  />
+                </div>
+
+                <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A] md:divide-y-0 md:grid md:grid-cols-3 md:gap-6">
+                  {setupSteps.map((step) => (
+                    <div key={step.id} className="py-3 md:py-0 flex items-start gap-2.5">
+                      {step.done ? (
+                        <CheckCircle2 className="w-4 h-4 text-[#16A34A] dark:text-[#22C55E] shrink-0 mt-0.5" />
+                      ) : (
+                        <Circle className="w-4 h-4 text-[#A1A1AA] dark:text-[#52525B] shrink-0 mt-0.5" />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`text-xs font-medium ${
+                            step.done
+                              ? 'text-[#71717A] line-through decoration-[#A1A1AA]'
+                              : 'text-[#09090B] dark:text-[#FAFAFA]'
+                          }`}
+                        >
+                          {step.title}
+                        </p>
+                        <p className="text-[11px] text-[#71717A] mt-0.5 leading-relaxed">
+                          {step.detail}
+                        </p>
+                        {!step.done && (
+                          <button
+                            type="button"
+                            onClick={() => onNavigate(step.route)}
+                            className="mt-1 inline-flex items-center gap-1 text-[11px] font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline cursor-pointer"
+                          >
+                            {step.ctaLabel}
+                            <ArrowRight className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            )
+          )}
+
+          {/* Endpoint Health (lightweight, shown once endpoints exist) */}
+          {!loading && analytics && analytics.endpointHealth.length > 0 && (
+            <Card className="overflow-hidden">
+              <CardHeader
+                title="Endpoint health"
+                actions={
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('endpoints')}
+                    className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
+                  >
+                    Manage endpoints
+                  </button>
+                }
+              />
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="text-xs text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
+                    <tr>
+                      <th className="py-2.5 px-5 font-medium">Destination</th>
+                      <th className="py-2.5 px-4 font-medium">Status</th>
+                      <th className="py-2.5 px-4 font-medium text-right">Success rate</th>
+                      <th className="py-2.5 px-5 font-medium text-right">Avg latency</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
+                    {analytics.endpointHealth.slice(0, 5).map((ep) => (
+                      <tr
+                        key={ep.endpointId}
+                        tabIndex={0}
+                        onClick={() =>
+                          onSelectEndpoint
+                            ? onSelectEndpoint(ep.endpointId)
+                            : onNavigate('endpoints')
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            if (onSelectEndpoint) {
+                              onSelectEndpoint(ep.endpointId);
+                            } else {
+                              onNavigate('endpoints');
+                            }
+                          }
+                        }}
+                        className="hover:bg-[#F4F4F5]/70 dark:hover:bg-[#18181B] cursor-pointer transition-colors duration-150 focus-visible:outline-none focus-visible:bg-[#F4F4F5] dark:focus-visible:bg-[#18181B]"
+                      >
+                        <td
+                          className="py-3 px-5 font-mono text-xs text-[#09090B] dark:text-[#FAFAFA] max-w-md truncate"
+                          title={ep.url}
+                        >
+                          {formatEndpointUrlShort(ep.url)}
+                        </td>
+                        <td className="py-3 px-4">
+                          <StatusText status={ep.circuitState} />
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs tabular-nums text-right text-[#09090B] dark:text-[#FAFAFA] whitespace-nowrap">
+                          {ep.total > 0 ? `${ep.successRatePercent}% (${ep.succeeded}/${ep.total})` : '—'}
+                        </td>
+                        <td className="py-3 px-5 font-mono text-xs tabular-nums text-right text-[#71717A] whitespace-nowrap">
+                          {ep.total > 0 ? `${ep.avgLatencyMs} ms` : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
+        </>
+      )}
     </div>
   );
 }
@@ -1452,7 +2122,7 @@ export function ProfileView({
       if (!isAllowedOrigin(event.origin)) return;
       if (reauthPopupRef.current && event.source !== reauthPopupRef.current) return;
       const data = event.data;
-      if (!data || data.type !== 'Zenvoket_OAUTH_RESULT' || data.purpose !== 'delete_reauth') {
+      if (!data || data.type !== 'HOOKRELAY_OAUTH_RESULT' || data.purpose !== 'delete_reauth') {
         return;
       }
       reauthCompletedRef.current = true;
@@ -1512,7 +2182,7 @@ export function ProfileView({
 
     const popup = window.open(
       'about:blank',
-      'zenvoket_oauth_reauth',
+      'hookrelay_oauth_reauth',
       'width=520,height=640,scrollbars=yes,resizable=yes'
     );
     reauthPopupRef.current = popup;

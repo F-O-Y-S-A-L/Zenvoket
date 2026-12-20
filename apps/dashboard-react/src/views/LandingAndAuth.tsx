@@ -1479,6 +1479,7 @@ export function AuthPages({
                     required
                     disabled={mode === 'reset-password' && (!hasValidResetToken || Boolean(resetSuccessMessage))}
                     value={password}
+                    autoComplete='current-password'
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder={mode === 'login' ? 'Enter your password' : 'Min 8 chars, upper, lower & digit'}
                     className={`${inputBaseClass} pr-10`}
@@ -1562,6 +1563,7 @@ export function AuthPages({
                     required
                     disabled={!hasValidResetToken || Boolean(resetSuccessMessage)}
                     value={confirmPassword}
+                    autoComplete='current-password'
                     onChange={(e) => setConfirmPassword(e.target.value)}
                     placeholder="Re-enter your new password"
                     className={`${inputBaseClass} pr-10`}
@@ -1695,15 +1697,6 @@ export function AuthPages({
                   Forgot password?
                 </button>
               </>
-            )}
-            {mode === 'register' && (
-              <button
-                type="button"
-                onClick={() => onNavigate('verify-otp')}
-                className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
-              >
-                Have a 6-digit code?
-              </button>
             )}
           </div>
         </Card>
