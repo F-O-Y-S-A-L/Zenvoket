@@ -9,7 +9,6 @@ import {
   Plus,
   Radio,
   RefreshCw,
-  RotateCw,
   Search,
   Send,
   Shield,
@@ -20,6 +19,8 @@ import {
 } from 'lucide-react';
 import { ApiError, apiRequest, apiUrl } from '../api';
 import {
+  ActionMenu,
+  type ActionMenuItem,
   Button,
   Card,
   CardHeader,
@@ -27,14 +28,17 @@ import {
   CopyButton,
   EmptyState,
   FieldLabel,
+  formatFullTimestamp,
+  formatRelativeTime,
   inputBaseClass,
+  Modal,
   PageHeader,
   SecretRevealModal,
   SegmentedControl,
   SkeletonRows,
   StatusText,
+  truncateId,
 } from '../components/UiPrimitives';
-import { SettingsTabsBar } from './CoreWorkspaceViews';
 import type {
   ApiKeyItem,
   DeliveryItem,
@@ -48,15 +52,14 @@ import type {
 function deliveryModeLabel(ep: EndpointItem): string {
   const mode: EndpointDeliveryMode =
     ep.deliveryMode || (ep.isBuiltInTestReceiver ? 'test_receiver' : 'production');
-  if (mode === 'test_receiver') return 'Built-in Test Receiver';
-  if (mode === 'local_agent') return 'Local Agent Bridge';
+  if (mode === 'test_receiver') return 'Test Receiver';
+  if (mode === 'local_agent') return 'Local Agent';
   if (mode === 'local_tunnel') return 'HTTPS Tunnel';
   return 'Production HTTPS';
 }
 
 export function ApiKeysView({
   workspace,
-  onNavigate,
   onNotify,
 }: {
   workspace: Workspace;
@@ -65,9 +68,11 @@ export function ApiKeysView({
 }) {
   const [keys, setKeys] = useState<ApiKeyItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [createOpen, setCreateOpen] = useState(false);
   const [name, setName] = useState('');
   const [scopes, setScopes] = useState<string[]>(['events:write', 'events:read']);
   const [expiresInDays, setExpiresInDays] = useState('90');
+  const [creating, setCreating] = useState(false);
   const [revealedKey, setRevealedKey] = useState<string | null>(null);
   const [rotateTarget, setRotateTarget] = useState<ApiKeyItem | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<ApiKeyItem | null>(null);
@@ -100,21 +105,25 @@ export function ApiKeysView({
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || scopes.length === 0) return;
+    setCreating(true);
     try {
       const res = await apiRequest<{ rawKey: string }>('/api-keys', {
         method: 'POST',
         body: {
-          name,
+          name: name.trim(),
           scopes,
           expiresInDays: expiresInDays ? Number(expiresInDays) : undefined,
         },
       });
       setName('');
+      setCreateOpen(false);
       setRevealedKey(res.rawKey);
-      onNotify('success', 'API key created', 'Copy your raw key from the reveal dialog.');
+      onNotify('success', 'API key created', 'Copy your key now — it will only be shown once.');
       await load();
     } catch (err) {
       onNotify('error', 'Failed to create API key', (err as Error).message);
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -145,101 +154,46 @@ export function ApiKeysView({
   };
 
   return (
-    <div className="space-y-6 max-w-6xl">
+    <div className="space-y-5 max-w-6xl">
       <PageHeader
-        title="Workspace API Keys"
-        description="Keys are hashed with a server-side pepper before storage. Raw keys are displayed once at creation."
+        title="API keys"
+        description="Authenticate backend services sending events to POST /api/v1/events. Raw keys are displayed once."
         actions={
-          <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Refresh API keys"
+              onClick={() => void load()}
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </Button>
+            {canManage && (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => setCreateOpen(true)}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Create API key
+              </Button>
+            )}
+          </>
         }
       />
 
-      <SettingsTabsBar activeRoute="api-keys" onNavigate={onNavigate} />
-
-      {canManage && (
-        <Card className="p-5">
-          <form onSubmit={handleCreate} className="space-y-4">
-            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA] flex items-center gap-2">
-              <Key className="w-4 h-4 text-[#8B5CF6]" />
-              Generate New API Key
-            </h2>
-            <div className="grid sm:grid-cols-3 gap-4">
-              <div className="sm:col-span-2">
-                <FieldLabel htmlFor="key-name">Key Name</FieldLabel>
-                <input
-                  id="key-name"
-                  type="text"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Backend Ingestion Service"
-                  className={inputBaseClass}
-                />
-              </div>
-              <div>
-                <FieldLabel htmlFor="key-exp">Expires (Days)</FieldLabel>
-                <input
-                  id="key-exp"
-                  type="number"
-                  min={1}
-                  max={365}
-                  value={expiresInDays}
-                  onChange={(e) => setExpiresInDays(e.target.value)}
-                  className={`${inputBaseClass} font-mono`}
-                />
-              </div>
-            </div>
-
-            <div>
-              <FieldLabel>Scopes</FieldLabel>
-              <div className="flex flex-wrap gap-2">
-                {['events:write', 'events:read', 'endpoints:read', 'endpoints:write', '*'].map((sc) => {
-                  const active = scopes.includes(sc);
-                  return (
-                    <button
-                      key={sc}
-                      type="button"
-                      onClick={() => toggleScope(sc)}
-                      className={`px-3 py-1.5 text-xs font-mono rounded-md border transition-colors duration-150 cursor-pointer ${
-                        active
-                          ? 'bg-[#8B5CF6] border-[#8B5CF6] text-white'
-                          : 'border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#09090B] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA]'
-                      }`}
-                    >
-                      {sc}
-                    </button>
-                  );
-                })}
-              </div>
-              <p className="mt-2 text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                Server-to-server <code className="font-mono">POST /api/v1/events</code> requires <code className="font-mono">events:write</code> or <code className="font-mono">*</code>. Management routes require an authenticated User JWT session.
-              </p>
-              {!hasIngestScope && scopes.length > 0 && (
-                <p className="mt-1.5 text-[11px] text-[#D97706] dark:text-[#F59E0B]">
-                  Warning: Without <code className="font-mono">events:write</code> or <code className="font-mono">*</code>, this key will receive 403 Forbidden on event ingestion.
-                </p>
-              )}
-            </div>
-
-            <Button type="submit" variant="primary" disabled={scopes.length === 0}>
-              Create API Key
-            </Button>
-          </form>
-        </Card>
-      )}
-
       <Card className="overflow-hidden">
-        <CardHeader title="Issued Keys" description={`${keys.length} workspace key(s)`} />
         {loading ? (
           <SkeletonRows rows={3} cols={6} />
         ) : keys.length === 0 ? (
           <EmptyState
             icon={Key}
-            title="No API keys created"
-            description="Create a scoped API key above to authenticate backend services calling POST /api/v1/events."
+            title="No API keys yet"
+            description="Create a scoped API key to authenticate requests to POST /api/v1/events."
+            actionLabel={canManage ? 'Create API key' : undefined}
+            onAction={canManage ? () => setCreateOpen(true) : undefined}
           />
         ) : (
           <div className="overflow-x-auto">
@@ -249,69 +203,143 @@ export function ApiKeysView({
                   <th className="py-2.5 px-5 font-medium">Name</th>
                   <th className="py-2.5 px-4 font-medium">Prefix</th>
                   <th className="py-2.5 px-4 font-medium">Scopes</th>
-                  <th className="py-2.5 px-4 font-medium">Created</th>
+                  <th className="py-2.5 px-4 font-medium">Last used</th>
                   <th className="py-2.5 px-4 font-medium">Expires</th>
-                  <th className="py-2.5 px-4 font-medium">Last Used</th>
                   <th className="py-2.5 px-4 font-medium">Status</th>
-                  <th className="py-2.5 px-5 font-medium text-right">Actions</th>
+                  <th className="py-2.5 px-5 font-medium text-right w-12">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
-                {keys.map((k) => (
-                  <tr key={k.id} className="hover:bg-[#F4F4F5]/60 dark:hover:bg-[#1C1C22]/50">
-                    <td className="py-3 px-5 font-medium text-[#09090B] dark:text-[#FAFAFA] whitespace-nowrap">
-                      {k.name}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-[#52525B] dark:text-[#D4D4D8] whitespace-nowrap">
-                      {k.keyPrefix}...
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-[#71717A]">
-                      {k.scopes.join(' · ')}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-[#71717A] whitespace-nowrap">
-                      {new Date(k.createdAt).toLocaleDateString()}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-[#71717A] whitespace-nowrap">
-                      {k.expiresAt ? new Date(k.expiresAt).toLocaleDateString() : 'Never'}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-[#71717A] whitespace-nowrap">
-                      {k.lastUsedAt ? new Date(k.lastUsedAt).toLocaleString() : 'Never'}
-                    </td>
-                    <td className="py-3 px-4">
-                      <StatusText status={k.revokedAt ? 'revoked' : 'enabled'} />
-                    </td>
-                    <td className="py-3 px-5 text-right space-x-3 whitespace-nowrap">
-                      {canManage && !k.revokedAt && (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setRotateTarget(k)}
-                            className="text-xs font-medium text-[#8B5CF6] hover:underline cursor-pointer"
-                          >
-                            Rotate
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setRevokeTarget(k)}
-                            className="text-xs font-medium text-[#DC2626] dark:text-[#EF4444] hover:underline cursor-pointer"
-                          >
-                            Revoke
-                          </button>
-                        </>
-                      )}
-                    </td>
-                  </tr>
-                ))}
+                {keys.map((k) => {
+                  const menuItems: ActionMenuItem[] =
+                    canManage && !k.revokedAt
+                      ? [
+                          { label: 'Rotate key', onClick: () => setRotateTarget(k) },
+                          { label: 'Revoke key', danger: true, onClick: () => setRevokeTarget(k) },
+                        ]
+                      : [];
+                  return (
+                    <tr key={k.id} className="hover:bg-[#F4F4F5]/60 dark:hover:bg-[#18181B]">
+                      <td className="py-3 px-5 font-medium text-[#09090B] dark:text-[#FAFAFA] whitespace-nowrap">
+                        {k.name}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-[#52525B] dark:text-[#A1A1AA] whitespace-nowrap">
+                        {k.keyPrefix}…
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-[#71717A]">
+                        {k.scopes.join(', ')}
+                      </td>
+                      <td
+                        className="py-3 px-4 font-mono text-xs text-[#71717A] whitespace-nowrap"
+                        title={formatFullTimestamp(k.lastUsedAt)}
+                      >
+                        {formatRelativeTime(k.lastUsedAt)}
+                      </td>
+                      <td
+                        className="py-3 px-4 font-mono text-xs text-[#71717A] whitespace-nowrap"
+                        title={k.expiresAt ? formatFullTimestamp(k.expiresAt) : 'Never expires'}
+                      >
+                        {k.expiresAt ? new Date(k.expiresAt).toLocaleDateString() : 'Never'}
+                      </td>
+                      <td className="py-3 px-4">
+                        <StatusText status={k.revokedAt ? 'revoked' : 'enabled'} />
+                      </td>
+                      <td className="py-3 px-5 text-right">
+                        <ActionMenu items={menuItems} />
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
         )}
       </Card>
 
+      <Modal
+        open={createOpen}
+        title="Create API key"
+        description="Keys are hashed before storage and shown once upon creation."
+        onClose={() => setCreateOpen(false)}
+      >
+        <form onSubmit={handleCreate} className="space-y-4">
+          <div className="grid sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-2">
+              <FieldLabel htmlFor="key-name">Name</FieldLabel>
+              <input
+                id="key-name"
+                type="text"
+                required
+                autoFocus
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Production backend"
+                className={inputBaseClass}
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="key-exp">Expires (days)</FieldLabel>
+              <input
+                id="key-exp"
+                type="number"
+                min={1}
+                max={365}
+                value={expiresInDays}
+                onChange={(e) => setExpiresInDays(e.target.value)}
+                className={`${inputBaseClass} font-mono`}
+              />
+            </div>
+          </div>
+
+          <div>
+            <FieldLabel>Scopes</FieldLabel>
+            <div className="flex flex-wrap gap-2">
+              {['events:write', 'events:read', 'endpoints:read', 'endpoints:write', '*'].map((sc) => {
+                const active = scopes.includes(sc);
+                return (
+                  <button
+                    key={sc}
+                    type="button"
+                    onClick={() => toggleScope(sc)}
+                    className={`px-3 py-1.5 text-xs font-mono rounded-md border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#09090B] border-[#09090B] text-white dark:bg-[#FAFAFA] dark:border-[#FAFAFA] dark:text-[#09090B]'
+                        : 'border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#09090B] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA]'
+                    }`}
+                  >
+                    {sc}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-[11px] text-[#71717A]">
+              Event ingestion requires <code className="font-mono">events:write</code> or{' '}
+              <code className="font-mono">*</code>.
+            </p>
+            {!hasIngestScope && scopes.length > 0 && (
+              <p className="mt-1 text-[11px] text-[#B45309] dark:text-[#FBBF24]">
+                Without <code className="font-mono">events:write</code>, this key cannot ingest events.
+              </p>
+            )}
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button type="button" variant="secondary" onClick={() => setCreateOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={creating || scopes.length === 0}>
+              {creating ? 'Creating...' : 'Create key'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
       <SecretRevealModal
         open={Boolean(revealedKey)}
         title="Save your API key"
-        subtitle="Use this key in the Authorization: Bearer or X-API-Key header when calling POST /api/v1/events."
+        subtitle="Pass this key in the Authorization: Bearer or X-API-Key header when calling POST /api/v1/events."
         secretValue={revealedKey || ''}
         onClose={() => setRevealedKey(null)}
       />
@@ -319,8 +347,8 @@ export function ApiKeysView({
       <ConfirmModal
         open={Boolean(rotateTarget)}
         title="Rotate API key?"
-        description={`Rotating "${rotateTarget?.name}" (${rotateTarget?.keyPrefix}...) immediately revokes the existing key and issues a brand-new hr_live_ token.`}
-        confirmLabel="Rotate Key"
+        description={`Rotating "${rotateTarget?.name}" (${rotateTarget?.keyPrefix}…) immediately revokes the current key and issues a new token.`}
+        confirmLabel="Rotate key"
         danger
         onConfirm={() => {
           if (rotateTarget) void handleRotate(rotateTarget.id);
@@ -331,8 +359,8 @@ export function ApiKeysView({
       <ConfirmModal
         open={Boolean(revokeTarget)}
         title="Revoke API key?"
-        description={`Any service using "${revokeTarget?.name}" (${revokeTarget?.keyPrefix}...) will immediately receive 401 Unauthorized.`}
-        confirmLabel="Revoke Key"
+        description={`Any service using "${revokeTarget?.name}" (${revokeTarget?.keyPrefix}…) will immediately fail authentication.`}
+        confirmLabel="Revoke key"
         danger
         onConfirm={() => void handleRevoke()}
         onCancel={() => setRevokeTarget(null)}
@@ -407,7 +435,7 @@ export function EndpointsListView({
       const res = await apiRequest<{ event: { id: string } }>(`/endpoints/${ep.id}/test`, {
         method: 'POST',
       });
-      onNotify('success', 'Test event queued', `Event ${res.event.id} dispatched`);
+      onNotify('success', 'Test event queued', `Event ${truncateId(res.event.id)}`);
     } catch (err) {
       onNotify('error', 'Test failed', (err as Error).message);
     }
@@ -425,33 +453,40 @@ export function EndpointsListView({
     }
   };
 
+  const canDelete = workspace.role === 'Owner' || workspace.role === 'Admin';
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Webhook Endpoints"
-        description="Production HTTPS destinations with SSRF protection, local agent development bridges, and built-in test receivers"
+        title="Endpoints"
+        description="Webhook destinations for production HTTPS, Local Agent, and built-in test receivers."
         actions={
           <>
-            <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Refresh endpoints"
+              onClick={() => void load()}
+            >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
             </Button>
             <Button type="button" variant="primary" size="sm" onClick={() => onNavigate('endpoint-create')}>
               <Plus className="w-3.5 h-3.5" />
-              Add Endpoint
+              Add endpoint
             </Button>
           </>
         }
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="relative flex-1 min-w-[240px] max-w-md">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="relative flex-1 min-w-[220px] max-w-md">
           <Search className="w-4 h-4 text-[#71717A] absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by URL, mode, description, or event type..."
+            placeholder="Filter by URL, mode, or event type..."
             className={`${inputBaseClass} pl-9`}
           />
         </div>
@@ -468,17 +503,17 @@ export function EndpointsListView({
 
       <Card className="overflow-hidden">
         {loading ? (
-          <SkeletonRows rows={4} cols={6} />
+          <SkeletonRows rows={4} cols={5} />
         ) : filtered.length === 0 ? (
           <EmptyState
             icon={Webhook}
-            title={endpoints.length === 0 ? 'No webhook endpoints configured' : 'No endpoints match filters'}
+            title={endpoints.length === 0 ? 'No endpoints yet' : 'No matching endpoints'}
             description={
               endpoints.length === 0
-                ? 'Choose Production HTTPS, Local Development (Tunnel or Local Agent), or launch a Built-in Test Receiver.'
-                : 'Try adjusting your search query or status filter.'
+                ? 'Add a production HTTPS URL, Local Agent, or built-in Test Receiver.'
+                : 'Adjust your search or status filter.'
             }
-            actionLabel={endpoints.length === 0 ? 'Create First Endpoint' : undefined}
+            actionLabel={endpoints.length === 0 ? 'Add endpoint' : undefined}
             onAction={endpoints.length === 0 ? () => onNavigate('endpoint-create') : undefined}
           />
         ) : (
@@ -486,42 +521,60 @@ export function EndpointsListView({
             <table className="w-full text-left text-sm">
               <thead className="text-xs text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
                 <tr>
-                  <th className="py-2.5 px-5 font-medium">Destination & Mode</th>
-                  <th className="py-2.5 px-4 font-medium">Subscribed Events</th>
+                  <th className="py-2.5 px-5 font-medium">Destination</th>
+                  <th className="py-2.5 px-4 font-medium">Events</th>
                   <th className="py-2.5 px-4 font-medium">Status</th>
-                  <th className="py-2.5 px-4 font-medium">Last Delivery</th>
-                  <th className="py-2.5 px-4 font-medium">Created</th>
+                  <th className="py-2.5 px-4 font-medium">Last delivery</th>
                   <th className="py-2.5 px-5 font-medium text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
                 {filtered.map((ep) => {
                   const mode = ep.deliveryMode || (ep.isBuiltInTestReceiver ? 'test_receiver' : 'production');
+                  const lastIso = ep.lastSuccessfulDeliveryAt || ep.lastFailedDeliveryAt;
+                  const lastIsFailure =
+                    Boolean(ep.lastFailedDeliveryAt) &&
+                    (!ep.lastSuccessfulDeliveryAt ||
+                      Date.parse(ep.lastFailedDeliveryAt!) > Date.parse(ep.lastSuccessfulDeliveryAt));
+
+                  const menuItems: ActionMenuItem[] = [
+                    { label: 'View details', onClick: () => onSelectEndpoint(ep.id, 'endpoint-detail') },
+                    { label: 'Delivery history', onClick: () => onSelectEndpoint(ep.id, 'endpoint-history') },
+                    {
+                      label: ep.status === 'enabled' ? 'Disable' : 'Enable',
+                      onClick: () => void handleToggle(ep),
+                    },
+                  ];
+                  if (canDelete) {
+                    menuItems.push({
+                      label: 'Delete',
+                      danger: true,
+                      onClick: () => setDeleteTarget(ep),
+                    });
+                  }
+
                   return (
                     <tr
                       key={ep.id}
-                      className="hover:bg-[#F4F4F5]/60 dark:hover:bg-[#1C1C22]/50 transition-colors"
+                      onClick={() => onSelectEndpoint(ep.id, 'endpoint-detail')}
+                      className="hover:bg-[#F4F4F5]/60 dark:hover:bg-[#18181B] cursor-pointer transition-colors"
                     >
-                      <td className="py-3.5 px-5 max-w-xs">
-                        <button
-                          type="button"
-                          onClick={() => onSelectEndpoint(ep.id, 'endpoint-detail')}
-                          className="text-xs font-mono font-semibold text-[#8B5CF6] hover:underline truncate block max-w-full text-left cursor-pointer"
-                        >
+                      <td className="py-3.5 px-5 max-w-sm">
+                        <p className="text-xs font-mono font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
                           {ep.url}
-                        </button>
+                        </p>
                         <p className="text-xs text-[#71717A] mt-0.5 truncate">
                           {deliveryModeLabel(ep)}
                           {ep.description ? ` · ${ep.description}` : ''}
                           {mode === 'local_agent' && (
                             <span
-                              className={`ml-1.5 font-mono ${
+                              className={
                                 ep.localAgentOnline
-                                  ? 'text-[#059669] dark:text-[#10B981]'
-                                  : 'text-[#D97706] dark:text-[#F59E0B]'
-                              }`}
+                                  ? ' text-[#16A34A] dark:text-[#22C55E]'
+                                  : ' text-[#B45309] dark:text-[#FBBF24]'
+                              }
                             >
-                              · {ep.localAgentOnline ? 'Agent Online' : 'Agent Offline'}
+                              {' '}· {ep.localAgentOnline ? 'Online' : 'Offline'}
                             </span>
                           )}
                         </p>
@@ -537,44 +590,34 @@ export function EndpointsListView({
                           )}
                         </div>
                       </td>
-                      <td className="py-3.5 px-4 font-mono text-[11px] text-[#71717A] whitespace-nowrap">
-                        <div>Ok: {ep.lastSuccessfulDeliveryAt ? new Date(ep.lastSuccessfulDeliveryAt).toLocaleString() : '—'}</div>
-                        <div>Err: {ep.lastFailedDeliveryAt ? new Date(ep.lastFailedDeliveryAt).toLocaleString() : '—'}</div>
+                      <td
+                        className="py-3.5 px-4 font-mono text-xs whitespace-nowrap"
+                        title={formatFullTimestamp(lastIso)}
+                      >
+                        {lastIso ? (
+                          <span
+                            className={
+                              lastIsFailure
+                                ? 'text-[#DC2626] dark:text-[#F87171]'
+                                : 'text-[#52525B] dark:text-[#A1A1AA]'
+                            }
+                          >
+                            {formatRelativeTime(lastIso)}
+                          </span>
+                        ) : (
+                          <span className="text-[#71717A]">Never</span>
+                        )}
                       </td>
-                      <td className="py-3.5 px-4 font-mono text-xs text-[#71717A] whitespace-nowrap">
-                        {new Date(ep.createdAt).toLocaleDateString()}
-                      </td>
-                      <td className="py-3.5 px-5 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-2 text-xs">
+                      <td
+                        className="py-3.5 px-5 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center gap-1.5">
                           <Button type="button" variant="secondary" size="sm" onClick={() => void handleTest(ep)}>
                             <Send className="w-3 h-3" />
-                            Test
+                            Send test
                           </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => onSelectEndpoint(ep.id, 'endpoint-history')}
-                          >
-                            History
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => void handleToggle(ep)}
-                          >
-                            {ep.status === 'enabled' ? 'Disable' : 'Enable'}
-                          </Button>
-                          {(workspace.role === 'Owner' || workspace.role === 'Admin') && (
-                            <button
-                              type="button"
-                              onClick={() => setDeleteTarget(ep)}
-                              className="text-xs font-medium text-[#DC2626] dark:text-[#EF4444] hover:underline px-1.5 cursor-pointer"
-                            >
-                              Delete
-                            </button>
-                          )}
+                          <ActionMenu items={menuItems} />
                         </div>
                       </td>
                     </tr>
@@ -588,9 +631,9 @@ export function EndpointsListView({
 
       <ConfirmModal
         open={Boolean(deleteTarget)}
-        title="Delete webhook endpoint?"
-        description={`Stop delivering future events to ${deleteTarget?.url}? Historical attempts remain in audit records.`}
-        confirmLabel="Delete Endpoint"
+        title="Delete endpoint?"
+        description={`Stop delivering events to ${deleteTarget?.url}? Historical delivery records are preserved.`}
+        confirmLabel="Delete endpoint"
         danger
         onConfirm={() => void handleDelete()}
         onCancel={() => setDeleteTarget(null)}
@@ -603,15 +646,15 @@ type SetupTrack = 'production' | 'local_dev' | 'test_receiver';
 
 function validateExternalHttpsClient(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
-  if (!trimmed) return 'Please enter your HTTPS destination URL.';
+  if (!trimmed) return 'Enter your HTTPS destination URL.';
   let parsed: URL;
   try {
     parsed = new URL(trimmed);
   } catch {
-    return 'Enter a valid URL starting with https:// (for example https://api.example.com/webhooks).';
+    return 'Enter a valid URL starting with https://.';
   }
   if (parsed.protocol !== 'https:') {
-    return 'External endpoints require HTTPS. For http://localhost testing, select Local Development -> Local Agent.';
+    return 'External endpoints require HTTPS. For localhost testing, choose Local Development.';
   }
   const host = parsed.hostname.toLowerCase();
   if (
@@ -622,7 +665,7 @@ function validateExternalHttpsClient(rawUrl: string): string | null {
     host.endsWith('.local') ||
     host.endsWith('.internal')
   ) {
-    return `"${host}" is blocked by SSRF protection. Select Local Development -> Local Agent or provide a public HTTPS tunnel URL.`;
+    return `"${host}" is blocked by outbound SSRF policy. Use Local Agent or a public HTTPS tunnel.`;
   }
   return null;
 }
@@ -719,7 +762,7 @@ export function CreateEndpointView({
       }
     }
 
-    let metadata: Record<string, unknown> = {};
+    let metadata: Record<string, unknown>;
     try {
       metadata = metadataText.trim() ? JSON.parse(metadataText) : {};
     } catch {
@@ -757,7 +800,7 @@ export function CreateEndpointView({
           isBuiltInTestReceiver: resolvedMode === 'test_receiver',
         },
       });
-      onNotify('success', 'Endpoint created', 'Signing secret encrypted at rest via AES-256-GCM.');
+      onNotify('success', 'Endpoint created');
       setCreatedResult(res);
     } catch (err) {
       const apiErr = err as ApiError;
@@ -779,9 +822,9 @@ export function CreateEndpointView({
         `/endpoints/${createdResult.endpoint.id}/test`,
         { method: 'POST' }
       );
-      onNotify('success', 'Test webhook sent', `Event ${res.event.id} queued for delivery.`);
+      onNotify('success', 'Test webhook sent', `Event ${truncateId(res.event.id)}`);
     } catch (err) {
-      onNotify('error', 'Failed to send test webhook', (err as Error).message);
+      onNotify('error', 'Failed to send test', (err as Error).message);
     } finally {
       setSendingInitialTest(false);
     }
@@ -797,64 +840,64 @@ export function CreateEndpointView({
     return (
       <div className="space-y-6 max-w-3xl">
         <PageHeader
-          title="Endpoint Created & Ready"
-          description="Save your signing credentials below. Zenvoket encrypts secrets at rest and will not display these raw tokens again."
+          title="Endpoint created"
+          description="Save your signing secret now. It is encrypted at rest and will not be shown again."
         />
 
-        <Card className="p-6 space-y-5 border-[#10B981]/40">
+        <Card className="p-6 space-y-5">
           <div className="flex items-start gap-3">
-            <CheckCircle2 className="w-5 h-5 text-[#10B981] shrink-0 mt-0.5" />
+            <CheckCircle2 className="w-5 h-5 text-[#16A34A] dark:text-[#22C55E] shrink-0 mt-0.5" />
             <div className="min-w-0">
               <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                {deliveryModeLabel(createdResult.endpoint)} configured
+                {deliveryModeLabel(createdResult.endpoint)} ready
               </h2>
               <p className="text-xs font-mono text-[#71717A] mt-0.5 break-all">
-                {createdResult.endpoint.id} · {createdResult.endpoint.url}
+                {createdResult.endpoint.url}
               </p>
             </div>
           </div>
 
           <div className="space-y-2">
-            <FieldLabel>Webhook Signing Secret (Verify X-Zenvoket-Signature)</FieldLabel>
+            <FieldLabel>Signing secret</FieldLabel>
             <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#09090B] px-3 py-2.5">
               <code className="text-xs font-mono text-[#09090B] dark:text-[#FAFAFA] break-all select-all">
                 {createdResult.signingSecret}
               </code>
-              <CopyButton value={createdResult.signingSecret} label="Copy Secret" />
+              <CopyButton value={createdResult.signingSecret} label="Copy" />
             </div>
+            <p className="text-[11px] text-[#71717A]">
+              Verify webhook payloads using the <code className="font-mono">X-Zenvoket-Signature</code> header.
+            </p>
           </div>
 
           {createdResult.localAgentToken && (
-            <div className="space-y-3 rounded-lg border border-[#8B5CF6]/40 bg-[#8B5CF6]/5 p-4">
+            <div className="space-y-2.5 pt-4 border-t border-[#E4E4E7] dark:border-[#27272A]">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <span className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] flex items-center gap-1.5">
-                  <Terminal className="w-4 h-4 text-[#8B5CF6]" />
-                  Local Agent Connection Token &amp; Command
+                  <Terminal className="w-3.5 h-3.5" />
+                  Local Agent command
                 </span>
                 <a
                   href={apiUrl('/local-agent/script')}
                   download="local-agent.mjs"
-                  className="inline-flex items-center gap-1 text-xs font-medium text-[#8B5CF6] hover:underline"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA]"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Download local-agent.mjs
+                  Download CLI script
                 </a>
               </div>
-              <p className="text-xs text-[#52525B] dark:text-[#A1A1AA]">
-                Run this command in your local terminal so the authenticated agent polls Zenvoket over HTTPS and forwards events to your local server without bypassing SSRF rules.
-              </p>
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#09090B] px-3 py-2">
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#09090B] px-3 py-2">
                 <code className="text-[11px] font-mono text-[#09090B] dark:text-[#FAFAFA] break-all select-all">
                   {cliCommand}
                 </code>
-                <CopyButton value={cliCommand} label="Copy CLI" />
+                <CopyButton value={cliCommand} label="Copy" />
               </div>
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-3 pt-2">
+          <div className="flex flex-wrap items-center gap-2.5 pt-2">
             <Button type="button" variant="primary" onClick={() => onCreated(createdResult.endpoint.id)}>
-              Open Endpoint Settings
+              Open endpoint
             </Button>
             <Button
               type="button"
@@ -863,12 +906,11 @@ export function CreateEndpointView({
               onClick={() => void handleSendFirstTest()}
             >
               <Send className="w-3.5 h-3.5" />
-              {sendingInitialTest ? 'Sending...' : 'Send Test Event'}
+              {sendingInitialTest ? 'Sending...' : 'Send test'}
             </Button>
             {createdResult.endpoint.isBuiltInTestReceiver && onOpenTestReceiver && (
               <Button type="button" variant="ghost" onClick={onOpenTestReceiver}>
-                <Radio className="w-3.5 h-3.5" />
-                Open Test Receiver Inspector
+                Open Test Receiver
               </Button>
             )}
           </div>
@@ -882,40 +924,36 @@ export function CreateEndpointView({
       <button
         type="button"
         onClick={onBack}
-        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
+        className="inline-flex items-center gap-1.5 text-xs font-medium text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
       >
         <ArrowLeft className="w-3.5 h-3.5" />
-        Back to Endpoints
+        Back to endpoints
       </button>
 
       <PageHeader
-        title="Add Webhook Endpoint"
-        description="Choose how Zenvoket should deliver events. External servers always use strict HTTPS + SSRF validation."
+        title="Add endpoint"
+        description="Choose how Zenvoket delivers signed webhook events to your application."
       />
 
-      {/* Step 1: Visual 3-Option Mode Selector */}
-      <div className="grid md:grid-cols-3 gap-4">
+      <div className="grid md:grid-cols-3 gap-3.5">
         {[
           {
             id: 'production' as SetupTrack,
-            title: 'Production Endpoint',
-            subtitle: 'External HTTPS server with strict SSRF protection',
+            title: 'Production HTTPS',
+            subtitle: 'Public HTTPS server with strict SSRF checks.',
             icon: Globe,
-            detail: 'Best for live backends on AWS, Vercel, Fly, or your public API domain.',
           },
           {
             id: 'local_dev' as SetupTrack,
             title: 'Local Development',
-            subtitle: 'HTTPS tunnel or authenticated Local Agent CLI',
+            subtitle: 'Forward to localhost via Local Agent or tunnel.',
             icon: Laptop,
-            detail: 'Test webhooks against http://localhost safely without weakening SSRF security.',
           },
           {
             id: 'test_receiver' as SetupTrack,
             title: 'Built-in Test Receiver',
-            subtitle: 'Zero-setup HTTP receiver inside Zenvoket',
+            subtitle: 'Zero-setup receiver to inspect payloads and retries.',
             icon: Radio,
-            detail: 'Inspect signed headers, verify HMAC signatures, and simulate 429/500 retries.',
           },
         ].map((card) => {
           const Icon = card.icon;
@@ -929,32 +967,19 @@ export function CreateEndpointView({
                 setError(null);
                 setTestResult(null);
               }}
-              className={`text-left rounded-xl border p-4 transition-all duration-150 cursor-pointer ${
+              className={`text-left rounded-xl border p-4 transition-colors cursor-pointer ${
                 active
-                  ? 'border-[#8B5CF6] bg-[#8B5CF6]/10 ring-1 ring-[#8B5CF6]/40'
-                  : 'border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15151A] hover:border-[#8B5CF6]/50'
+                  ? 'border-[#09090B] dark:border-[#FAFAFA] bg-[#F4F4F5]/60 dark:bg-[#18181B]'
+                  : 'border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#111114] hover:border-[#A1A1AA] dark:hover:border-[#52525B]'
               }`}
             >
               <div className="flex items-center gap-2.5">
-                <div
-                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
-                    active
-                      ? 'bg-[#8B5CF6] text-white'
-                      : 'bg-[#F4F4F5] dark:bg-[#1C1C22] text-[#71717A] dark:text-[#A1A1AA]'
-                  }`}
-                >
-                  <Icon className="w-4 h-4" />
-                </div>
+                <Icon className="w-4 h-4 text-[#09090B] dark:text-[#FAFAFA] shrink-0" />
                 <p className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
                   {card.title}
                 </p>
               </div>
-              <p className="mt-2.5 text-xs font-medium text-[#09090B] dark:text-[#E4E4E7]">
-                {card.subtitle}
-              </p>
-              <p className="mt-1 text-xs text-[#71717A] dark:text-[#A1A1AA] leading-relaxed">
-                {card.detail}
-              </p>
+              <p className="mt-2 text-xs text-[#71717A] leading-relaxed">{card.subtitle}</p>
             </button>
           );
         })}
@@ -963,7 +988,7 @@ export function CreateEndpointView({
       <Card className="p-6">
         <form onSubmit={handleSubmit} className="space-y-5">
           {track === 'production' && (
-            <div className="space-y-3">
+            <div className="space-y-2.5">
               <div className="flex flex-wrap items-end gap-3">
                 <div className="flex-1 min-w-[240px]">
                   <FieldLabel htmlFor="ep-prod-url">Destination HTTPS URL</FieldLabel>
@@ -976,7 +1001,7 @@ export function CreateEndpointView({
                       setUrl(e.target.value);
                       setTestResult(null);
                     }}
-                    placeholder="https://api.yourapp.com/webhooks/zenvoket"
+                    placeholder="https://api.yourapp.com/webhooks"
                     className={`${inputBaseClass} font-mono`}
                   />
                 </div>
@@ -987,15 +1012,15 @@ export function CreateEndpointView({
                   onClick={() => void handleTestConnection()}
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${testingConn ? 'animate-spin' : ''}`} />
-                  {testingConn ? 'Testing...' : 'Test Connection'}
+                  {testingConn ? 'Testing...' : 'Test connection'}
                 </Button>
               </div>
               <p className="text-xs text-[#71717A] flex items-center gap-1.5">
-                <Shield className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
-                Strict SSRF guard: HTTPS only, DNS-pinned IP checks, loopback, private CIDRs, redirects, and metadata endpoints blocked.
+                <Shield className="w-3.5 h-3.5 text-[#16A34A] dark:text-[#22C55E] shrink-0" />
+                HTTPS required; private IPs and redirects are blocked.
               </p>
               {clientUrlIssue && (
-                <p className="text-xs text-[#DC2626] dark:text-[#EF4444]">{clientUrlIssue}</p>
+                <p className="text-xs text-[#DC2626] dark:text-[#F87171]">{clientUrlIssue}</p>
               )}
             </div>
           )}
@@ -1003,14 +1028,9 @@ export function CreateEndpointView({
           {track === 'local_dev' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <p className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                    Local Delivery Method
-                  </p>
-                  <p className="text-xs text-[#71717A]">
-                    Pick an HTTPS tunnel URL or run our pull-based Local Agent CLI on your laptop.
-                  </p>
-                </div>
+                <p className="text-xs font-medium text-[#09090B] dark:text-[#FAFAFA]">
+                  Local delivery method
+                </p>
                 <SegmentedControl
                   size="sm"
                   value={localMethod}
@@ -1020,40 +1040,33 @@ export function CreateEndpointView({
                     setTestResult(null);
                   }}
                   options={[
-                    { value: 'local_agent', label: 'Local Agent CLI (Recommended)' },
-                    { value: 'local_tunnel', label: 'HTTPS Tunnel (ngrok / cloudflared)' },
+                    { value: 'local_agent', label: 'Local Agent CLI' },
+                    { value: 'local_tunnel', label: 'HTTPS tunnel' },
                   ]}
                 />
               </div>
 
               {localMethod === 'local_agent' ? (
-                <div className="space-y-3 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#09090B] p-4">
-                  <div>
-                    <FieldLabel htmlFor="ep-local-target">
-                      Local Server Forward Target (Runs on your machine, never fetched by Zenvoket server)
-                    </FieldLabel>
-                    <input
-                      id="ep-local-target"
-                      type="url"
-                      required
-                      value={localTargetUrl}
-                      onChange={(e) => setLocalTargetUrl(e.target.value)}
-                      placeholder="http://localhost:4000/webhooks"
-                      className={`${inputBaseClass} font-mono`}
-                    />
-                  </div>
-                  <div className="text-xs text-[#52525B] dark:text-[#A1A1AA] space-y-1.5 leading-relaxed">
-                    <p>
-                      <strong className="text-[#09090B] dark:text-[#FAFAFA]">How it stays SSRF-safe:</strong>{' '}
-                      Zenvoket never makes outbound HTTP requests to localhost. Instead, your local machine authenticates with a scoped <code className="font-mono">hra_...</code> token, polls Zenvoket, forwards signed webhooks to <code className="font-mono">{localTargetUrl || 'http://localhost:4000/webhooks'}</code>, and reports the response back.
-                    </p>
-                  </div>
+                <div className="space-y-2">
+                  <FieldLabel htmlFor="ep-local-target">Local target URL</FieldLabel>
+                  <input
+                    id="ep-local-target"
+                    type="url"
+                    required
+                    value={localTargetUrl}
+                    onChange={(e) => setLocalTargetUrl(e.target.value)}
+                    placeholder="http://localhost:4000/webhooks"
+                    className={`${inputBaseClass} font-mono`}
+                  />
+                  <p className="text-xs text-[#71717A]">
+                    Your machine pulls events using a scoped token and forwards them locally without exposing localhost.
+                  </p>
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="space-y-2.5">
                   <div className="flex flex-wrap items-end gap-3">
                     <div className="flex-1 min-w-[240px]">
-                      <FieldLabel htmlFor="ep-tunnel-url">Public HTTPS Tunnel URL</FieldLabel>
+                      <FieldLabel htmlFor="ep-tunnel-url">Public HTTPS tunnel URL</FieldLabel>
                       <input
                         id="ep-tunnel-url"
                         type="url"
@@ -1074,14 +1087,14 @@ export function CreateEndpointView({
                       onClick={() => void handleTestConnection()}
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${testingConn ? 'animate-spin' : ''}`} />
-                      {testingConn ? 'Testing...' : 'Test Connection'}
+                      {testingConn ? 'Testing...' : 'Test connection'}
                     </Button>
                   </div>
-                  <p className="text-xs text-[#71717A] leading-relaxed">
-                    Start a tunnel locally with <code className="font-mono">cloudflared tunnel --url http://localhost:4000</code> or <code className="font-mono">ngrok http 4000</code> and paste the HTTPS forwarding URL above.
+                  <p className="text-xs text-[#71717A]">
+                    Paste a forwarding URL from <code className="font-mono">cloudflared</code> or <code className="font-mono">ngrok</code>.
                   </p>
                   {clientUrlIssue && (
-                    <p className="text-xs text-[#DC2626] dark:text-[#EF4444]">{clientUrlIssue}</p>
+                    <p className="text-xs text-[#DC2626] dark:text-[#F87171]">{clientUrlIssue}</p>
                   )}
                 </div>
               )}
@@ -1089,41 +1102,39 @@ export function CreateEndpointView({
           )}
 
           {track === 'test_receiver' && (
-            <div className="rounded-lg border border-[#8B5CF6]/30 bg-[#8B5CF6]/10 px-4 py-3 text-xs text-[#52525B] dark:text-[#D4D4D8] leading-relaxed">
-              Creates an isolated HTTP receiver managed inside your workspace so you can verify <code className="font-mono">X-zenvoket-Signature</code> HMAC-SHA256 payloads, inspect headers, and simulate 429/500 retries without writing server code.
+            <div className="rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#0D0D10] px-4 py-3 text-xs text-[#52525B] dark:text-[#A1A1AA]">
+              Creates a workspace-isolated receiver to inspect <code className="font-mono">X-Zenvoket-Signature</code> headers and simulate 429/500 responses.
             </div>
           )}
 
           {testResult && (
             <div
-              className={`rounded-lg border px-4 py-3 text-xs space-y-1.5 ${
+              className={`rounded-lg border px-4 py-3 text-xs space-y-1 ${
                 testResult.ok
-                  ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#059669] dark:text-[#34D399]'
-                  : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#D97706] dark:text-[#FBBF24]'
+                  ? 'border-[#16A34A]/30 bg-[#16A34A]/5 text-[#15803D] dark:text-[#4ADE80]'
+                  : 'border-[#D97706]/30 bg-[#D97706]/5 text-[#B45309] dark:text-[#FBBF24]'
               }`}
             >
               <div className="flex items-center justify-between gap-3">
-                <span className="font-semibold flex items-center gap-1.5">
+                <span className="font-medium flex items-center gap-1.5">
                   {testResult.ok ? (
-                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                   ) : (
-                    <XCircle className="w-4 h-4 shrink-0" />
+                    <XCircle className="w-3.5 h-3.5 shrink-0" />
                   )}
                   {testResult.message}
                 </span>
-                <span className="font-mono tabular-nums">
-                  {testResult.latencyMs} ms · SSRF {testResult.ssrfSafe ? 'Pass' : 'Blocked'}
-                </span>
+                <span className="font-mono tabular-nums">{testResult.latencyMs} ms</span>
               </div>
               {testResult.suggestion && (
-                <p className="text-[#52525B] dark:text-[#D4D4D8]">{testResult.suggestion}</p>
+                <p className="text-[#52525B] dark:text-[#A1A1AA]">{testResult.suggestion}</p>
               )}
             </div>
           )}
 
           <div className="grid sm:grid-cols-2 gap-4">
             <div>
-              <FieldLabel htmlFor="ep-desc">Friendly Description</FieldLabel>
+              <FieldLabel htmlFor="ep-desc">Description</FieldLabel>
               <input
                 id="ep-desc"
                 type="text"
@@ -1134,9 +1145,7 @@ export function CreateEndpointView({
               />
             </div>
             <div>
-              <FieldLabel htmlFor="ep-types">
-                Subscribed Event Types (* or comma-separated)
-              </FieldLabel>
+              <FieldLabel htmlFor="ep-types">Subscribed event types</FieldLabel>
               <input
                 id="ep-types"
                 type="text"
@@ -1148,7 +1157,7 @@ export function CreateEndpointView({
             </div>
           </div>
 
-          <div className="flex flex-wrap gap-2 text-xs">
+          <div className="flex flex-wrap gap-1.5 text-xs">
             {['*', 'order.*', 'order.created', 'payment.succeeded', 'invoice.paid'].map((preset) => (
               <button
                 key={preset}
@@ -1162,7 +1171,7 @@ export function CreateEndpointView({
                     setEventTypesText([...current, preset].join(', '));
                   }
                 }}
-                className="px-2.5 py-1 rounded-md border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#09090B] font-mono text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
+                className="px-2 py-1 rounded border border-[#E4E4E7] dark:border-[#27272A] font-mono text-[11px] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
               >
                 + {preset}
               </button>
@@ -1173,17 +1182,17 @@ export function CreateEndpointView({
             <button
               type="button"
               onClick={() => setShowAdvanced((v) => !v)}
-              className="text-xs font-medium text-[#8B5CF6] hover:underline cursor-pointer"
+              className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
             >
-              {showAdvanced ? 'Hide advanced delivery limits' : 'Configure rate limits, timeouts & metadata'}
+              {showAdvanced ? 'Hide advanced options' : 'Advanced limits & metadata'}
             </button>
           </div>
 
           {showAdvanced && (
-            <div className="space-y-4 pt-2 border-t border-[#E4E4E7] dark:border-[#27272A]">
+            <div className="space-y-4 pt-3 border-t border-[#E4E4E7] dark:border-[#27272A]">
               <div className="grid sm:grid-cols-3 gap-4">
                 <div>
-                  <FieldLabel htmlFor="ep-rl">Rate Limit (/min)</FieldLabel>
+                  <FieldLabel htmlFor="ep-rl">Rate limit (/min)</FieldLabel>
                   <input
                     id="ep-rl"
                     type="number"
@@ -1207,7 +1216,7 @@ export function CreateEndpointView({
                   />
                 </div>
                 <div>
-                  <FieldLabel htmlFor="ep-conc">Max Concurrency</FieldLabel>
+                  <FieldLabel htmlFor="ep-conc">Max concurrency</FieldLabel>
                   <input
                     id="ep-conc"
                     type="number"
@@ -1233,17 +1242,17 @@ export function CreateEndpointView({
           )}
 
           {error && (
-            <div className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-3 text-xs text-[#DC2626] dark:text-[#EF4444] space-y-1">
+            <div role="alert" className="text-xs text-[#DC2626] dark:text-[#F87171] space-y-0.5">
               <p className="font-medium">{error.message}</p>
               {error.suggestion && (
-                <p className="text-[#52525B] dark:text-[#D4D4D8]">{error.suggestion}</p>
+                <p className="text-[#52525B] dark:text-[#A1A1AA]">{error.suggestion}</p>
               )}
             </div>
           )}
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
             <Button type="submit" variant="primary" disabled={busy}>
-              {busy ? 'Creating Endpoint...' : 'Create Endpoint'}
+              {busy ? 'Creating...' : 'Create endpoint'}
             </Button>
             <Button type="button" variant="ghost" onClick={onBack}>
               Cancel
@@ -1337,7 +1346,6 @@ export function EndpointDetailAndHistoryView({
         .filter(Boolean);
       if (subscribedEventTypes.length === 0) {
         setFormError('Specify at least one event type or *');
-        onNotify('error', 'Validation failed', 'Specify at least one event type or *');
         return;
       }
       await apiRequest(`/endpoints/${endpointId}`, {
@@ -1386,11 +1394,11 @@ export function EndpointDetailAndHistoryView({
       });
       setRotateSecretOpen(false);
       setRotatedSecret({
-        title: 'New Signing Secret Generated',
-        subtitle: 'Both the new secret (v1) and your previous secret (v1_prev) are signed during rotation.',
+        title: 'New signing secret',
+        subtitle: 'Both the new secret and previous secret remain valid during the rotation window.',
         value: res.signingSecret,
       });
-      onNotify('success', 'Signing secret rotated', 'Previous secret remains valid in grace window.');
+      onNotify('success', 'Signing secret rotated');
       await load();
     } catch (err) {
       onNotify('error', 'Rotation failed', (err as Error).message);
@@ -1405,11 +1413,11 @@ export function EndpointDetailAndHistoryView({
       );
       setRotateAgentOpen(false);
       setRotatedSecret({
-        title: 'New Local Agent Token Generated',
-        subtitle: 'Restart your local agent CLI with this new hra_ token. Previous agent tokens are revoked.',
+        title: 'New Local Agent token',
+        subtitle: 'Restart your local agent CLI with this token. Previous tokens are revoked.',
         value: res.localAgentToken,
       });
-      onNotify('success', 'Local agent token rotated');
+      onNotify('success', 'Agent token rotated');
       await load();
     } catch (err) {
       onNotify('error', 'Token rotation failed', (err as Error).message);
@@ -1438,7 +1446,7 @@ export function EndpointDetailAndHistoryView({
       const res = await apiRequest<{ event: { id: string } }>(`/endpoints/${endpointId}/test`, {
         method: 'POST',
       });
-      onNotify('success', 'Test event dispatched', `Event ${res.event.id}`);
+      onNotify('success', 'Test event sent', `Event ${truncateId(res.event.id)}`);
       setTimeout(() => void load(), 400);
     } catch (err) {
       onNotify('error', 'Test failed', (err as Error).message);
@@ -1473,7 +1481,7 @@ export function EndpointDetailAndHistoryView({
           className="inline-flex items-center gap-1.5 text-xs font-medium text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          Back to Endpoints
+          Back to endpoints
         </button>
         <Card>
           <EmptyState
@@ -1488,8 +1496,22 @@ export function EndpointDetailAndHistoryView({
     );
   }
 
+  const canManage = workspace.role === 'Owner' || workspace.role === 'Admin';
   const succeededCount = deliveries.filter((d) => d.status === 'succeeded').length;
   const failedCount = deliveries.filter((d) => d.status === 'failed' || d.status === 'dlq').length;
+
+  const headerMenuItems: ActionMenuItem[] = [
+    ...(deliveryMode === 'production' || deliveryMode === 'local_tunnel'
+      ? [{ label: testingConn ? 'Testing...' : 'Test connection', onClick: () => void handleTestConnection(), disabled: testingConn }]
+      : []),
+    {
+      label: endpoint.status === 'enabled' ? 'Disable endpoint' : 'Enable endpoint',
+      onClick: () => void handleToggle(),
+    },
+    ...(canManage
+      ? [{ label: 'Rotate signing secret', onClick: () => setRotateSecretOpen(true) }]
+      : []),
+  ];
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -1500,14 +1522,14 @@ export function EndpointDetailAndHistoryView({
           className="inline-flex items-center gap-1.5 text-xs font-medium text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          Back to Endpoints
+          Back to endpoints
         </button>
         <SegmentedControl
           value={mode}
           onChange={onSwitchMode}
           options={[
             { value: 'endpoint-detail', label: 'Configuration' },
-            { value: 'endpoint-history', label: `Delivery History (${deliveries.length})` },
+            { value: 'endpoint-history', label: `History (${deliveries.length})` },
           ]}
         />
       </div>
@@ -1522,43 +1544,17 @@ export function EndpointDetailAndHistoryView({
           </div>
           <div className="text-xs text-[#71717A] mt-1 font-mono flex flex-wrap items-center gap-2">
             <span>
-              {deliveryModeLabel(endpoint)} · {endpoint.id} · Key {endpoint.secretReference.keyVersion} · Circuit {endpoint.circuitBreaker.state}
+              {deliveryModeLabel(endpoint)} · <span title={endpoint.id}>{truncateId(endpoint.id)}</span> · Circuit {endpoint.circuitBreaker.state}
             </span>
             <CopyButton value={endpoint.id} label="Copy ID" />
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="secondary" size="sm" onClick={() => void handleTest()}>
+        <div className="flex items-center gap-2 shrink-0">
+          <Button type="button" variant="primary" size="sm" onClick={() => void handleTest()}>
             <Send className="w-3.5 h-3.5" />
-            Send Test
+            Send test
           </Button>
-          {(deliveryMode === 'production' || deliveryMode === 'local_tunnel') && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={testingConn}
-              onClick={() => void handleTestConnection()}
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${testingConn ? 'animate-spin' : ''}`} />
-              Test Connection
-            </Button>
-          )}
-          <Button type="button" variant="secondary" size="sm" onClick={() => void handleToggle()}>
-            {endpoint.status === 'enabled' ? 'Disable' : 'Enable'}
-          </Button>
-          {(workspace.role === 'Owner' || workspace.role === 'Admin') && (
-            <>
-              <Button type="button" variant="secondary" size="sm" onClick={() => setRotateSecretOpen(true)}>
-                <RotateCw className="w-3.5 h-3.5" />
-                Rotate Secret
-              </Button>
-              <Button type="button" variant="danger" size="sm" onClick={() => setDeleteOpen(true)}>
-                <Trash2 className="w-3.5 h-3.5" />
-                Delete
-              </Button>
-            </>
-          )}
+          <ActionMenu items={headerMenuItems} />
         </div>
       </Card>
 
@@ -1566,15 +1562,15 @@ export function EndpointDetailAndHistoryView({
         <div
           className={`rounded-lg border px-4 py-3 text-xs ${
             connResult.ok
-              ? 'border-[#10B981]/40 bg-[#10B981]/10 text-[#059669] dark:text-[#34D399]'
-              : 'border-[#F59E0B]/40 bg-[#F59E0B]/10 text-[#D97706] dark:text-[#FBBF24]'
+              ? 'border-[#16A34A]/30 bg-[#16A34A]/5 text-[#15803D] dark:text-[#4ADE80]'
+              : 'border-[#D97706]/30 bg-[#D97706]/5 text-[#B45309] dark:text-[#FBBF24]'
           }`}
         >
-          <p className="font-semibold">
+          <p className="font-medium">
             {connResult.message} ({connResult.latencyMs} ms)
           </p>
           {connResult.suggestion && (
-            <p className="mt-1 text-[#52525B] dark:text-[#D4D4D8]">{connResult.suggestion}</p>
+            <p className="mt-0.5 text-[#52525B] dark:text-[#A1A1AA]">{connResult.suggestion}</p>
           )}
         </div>
       )}
@@ -1584,14 +1580,13 @@ export function EndpointDetailAndHistoryView({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA] flex items-center gap-2">
-                <Terminal className="w-4 h-4 text-[#8B5CF6]" />
-                Local Agent Status
+                <Terminal className="w-4 h-4" />
+                Local Agent
               </h2>
               <p className="text-xs text-[#71717A] mt-0.5 font-mono">
-                {endpoint.localAgentOnline ? 'Online · Polling actively' : 'Offline · Waiting for CLI agent'}
-                {endpoint.localAgentTokenPrefix ? ` · Token ${endpoint.localAgentTokenPrefix}...` : ''}
+                {endpoint.localAgentOnline ? 'Online' : 'Offline'}
                 {endpoint.localAgentLastSeenAt
-                  ? ` · Last heartbeat ${new Date(endpoint.localAgentLastSeenAt).toLocaleString()}`
+                  ? ` · seen ${formatRelativeTime(endpoint.localAgentLastSeenAt)}`
                   : ''}
               </p>
             </div>
@@ -1599,20 +1594,19 @@ export function EndpointDetailAndHistoryView({
               <a
                 href={apiUrl('/local-agent/script')}
                 download="local-agent.mjs"
-                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] hover:bg-[#F4F4F5] dark:hover:bg-[#1C1C22]"
+                className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] hover:bg-[#F4F4F5] dark:hover:bg-[#18181B]"
               >
                 <Download className="w-3.5 h-3.5" />
-                Download CLI Script
+                Download CLI
               </a>
-              {(workspace.role === 'Owner' || workspace.role === 'Admin') && (
+              {canManage && (
                 <Button
                   type="button"
                   variant="secondary"
                   size="sm"
                   onClick={() => setRotateAgentOpen(true)}
                 >
-                  <RotateCw className="w-3.5 h-3.5" />
-                  Rotate Agent Token
+                  Rotate token
                 </Button>
               )}
             </div>
@@ -1627,159 +1621,214 @@ export function EndpointDetailAndHistoryView({
               value={`node scripts/local-agent.mjs --token ${endpoint.localAgentTokenPrefix || 'hra_'}<TOKEN> --target ${endpoint.url} --api ${
                 typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'
               }/api/v1`}
-              label="Copy CLI"
+              label="Copy"
             />
           </div>
         </Card>
       )}
 
-      {/* Endpoint Delivery Stats */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-        {[
-          { label: 'Recent Deliveries', value: deliveries.length.toLocaleString() },
-          { label: 'Succeeded', value: succeededCount.toLocaleString() },
-          { label: 'Failed / DLQ', value: failedCount.toLocaleString() },
-          {
-            label: 'Last Success',
-            value: endpoint.lastSuccessfulDeliveryAt
-              ? new Date(endpoint.lastSuccessfulDeliveryAt).toLocaleTimeString()
-              : 'Never',
-          },
-        ].map((stat) => (
-          <Card key={stat.label} className="p-4">
-            <p className="text-xs text-[#71717A]">{stat.label}</p>
-            <p className="mt-1.5 text-lg font-semibold font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-              {stat.value}
-            </p>
-          </Card>
-        ))}
-      </div>
-
       {mode === 'endpoint-detail' ? (
-        <Card className="p-6">
-          <form onSubmit={handleSave} className="space-y-4">
-            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-              Endpoint Configuration
-            </h2>
-            {!endpoint.isBuiltInTestReceiver && (
+        <div className="space-y-6">
+          <Card className="p-6">
+            <form onSubmit={handleSave} className="space-y-4">
+              <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                Configuration
+              </h2>
+              {!endpoint.isBuiltInTestReceiver && (
+                <div>
+                  <FieldLabel htmlFor="ed-url">
+                    {deliveryMode === 'local_agent' ? 'Local target URL' : 'Destination URL (HTTPS)'}
+                  </FieldLabel>
+                  <input
+                    id="ed-url"
+                    type="url"
+                    value={urlInput}
+                    onChange={(e) => setUrlInput(e.target.value)}
+                    className={`${inputBaseClass} font-mono`}
+                  />
+                </div>
+              )}
               <div>
-                <FieldLabel htmlFor="ed-url">
-                  {deliveryMode === 'local_agent'
-                    ? 'Local Target Forward Hint'
-                    : 'Destination URL (HTTPS)'}
-                </FieldLabel>
+                <FieldLabel htmlFor="ed-desc">Description</FieldLabel>
                 <input
-                  id="ed-url"
-                  type="url"
-                  value={urlInput}
-                  onChange={(e) => setUrlInput(e.target.value)}
-                  className={`${inputBaseClass} font-mono`}
-                />
-              </div>
-            )}
-            <div>
-              <FieldLabel htmlFor="ed-desc">Description</FieldLabel>
-              <input
-                id="ed-desc"
-                type="text"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                className={inputBaseClass}
-              />
-            </div>
-            <div>
-              <FieldLabel htmlFor="ed-types">Subscribed Event Types</FieldLabel>
-              <input
-                id="ed-types"
-                type="text"
-                value={eventTypesText}
-                onChange={(e) => setEventTypesText(e.target.value)}
-                className={`${inputBaseClass} font-mono`}
-              />
-            </div>
-            <div className="grid sm:grid-cols-3 gap-4">
-              <div>
-                <FieldLabel htmlFor="ed-timeout">Timeout (ms)</FieldLabel>
-                <input
-                  id="ed-timeout"
-                  type="number"
-                  min={500}
-                  max={30000}
-                  value={timeoutMs}
-                  onChange={(e) => setTimeoutMs(e.target.value)}
-                  className={`${inputBaseClass} font-mono`}
+                  id="ed-desc"
+                  type="text"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className={inputBaseClass}
                 />
               </div>
               <div>
-                <FieldLabel htmlFor="ed-rl">Rate Limit (/min)</FieldLabel>
+                <FieldLabel htmlFor="ed-types">Subscribed event types</FieldLabel>
                 <input
-                  id="ed-rl"
-                  type="number"
-                  min={1}
-                  max={10000}
-                  value={rateLimit}
-                  onChange={(e) => setRateLimit(e.target.value)}
+                  id="ed-types"
+                  type="text"
+                  value={eventTypesText}
+                  onChange={(e) => setEventTypesText(e.target.value)}
                   className={`${inputBaseClass} font-mono`}
                 />
               </div>
+              <div className="grid sm:grid-cols-3 gap-4">
+                <div>
+                  <FieldLabel htmlFor="ed-timeout">Timeout (ms)</FieldLabel>
+                  <input
+                    id="ed-timeout"
+                    type="number"
+                    min={500}
+                    max={30000}
+                    value={timeoutMs}
+                    onChange={(e) => setTimeoutMs(e.target.value)}
+                    className={`${inputBaseClass} font-mono`}
+                  />
+                </div>
+                <div>
+                  <FieldLabel htmlFor="ed-rl">Rate limit (/min)</FieldLabel>
+                  <input
+                    id="ed-rl"
+                    type="number"
+                    min={1}
+                    max={10000}
+                    value={rateLimit}
+                    onChange={(e) => setRateLimit(e.target.value)}
+                    className={`${inputBaseClass} font-mono`}
+                  />
+                </div>
+                <div>
+                  <FieldLabel htmlFor="ed-conc">Max concurrency</FieldLabel>
+                  <input
+                    id="ed-conc"
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={maxConcurrency}
+                    onChange={(e) => setMaxConcurrency(e.target.value)}
+                    className={`${inputBaseClass} font-mono`}
+                  />
+                </div>
+              </div>
+              {formError && (
+                <p role="alert" className="text-xs text-[#DC2626] dark:text-[#F87171]">
+                  {formError}
+                </p>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <p className="text-xs text-[#71717A] font-mono">
+                  Last success:{' '}
+                  <span title={formatFullTimestamp(endpoint.lastSuccessfulDeliveryAt)}>
+                    {formatRelativeTime(endpoint.lastSuccessfulDeliveryAt)}
+                  </span>{' '}
+                  · Last failure:{' '}
+                  <span title={formatFullTimestamp(endpoint.lastFailedDeliveryAt)}>
+                    {formatRelativeTime(endpoint.lastFailedDeliveryAt)}
+                  </span>
+                </p>
+                <Button type="submit" variant="primary">
+                  Save changes
+                </Button>
+              </div>
+            </form>
+          </Card>
+
+          {canManage && (
+            <Card className="p-5 border-[#DC2626]/30 dark:border-[#DC2626]/35 flex flex-wrap items-center justify-between gap-4">
               <div>
-                <FieldLabel htmlFor="ed-conc">Max Concurrency</FieldLabel>
-                <input
-                  id="ed-conc"
-                  type="number"
-                  min={1}
-                  max={50}
-                  value={maxConcurrency}
-                  onChange={(e) => setMaxConcurrency(e.target.value)}
-                  className={`${inputBaseClass} font-mono`}
-                />
+                <h2 className="text-sm font-semibold text-[#DC2626] dark:text-[#F87171]">
+                  Delete endpoint
+                </h2>
+                <p className="text-xs text-[#71717A] mt-0.5">
+                  Stops future webhook deliveries to this URL.
+                </p>
               </div>
-            </div>
-            {formError && (
-              <div className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3.5 py-2 text-xs text-[#DC2626] dark:text-[#EF4444]">
-                {formError}
-              </div>
-            )}
-            <div className="text-xs text-[#71717A] font-mono pt-1">
-              Last success: {endpoint.lastSuccessfulDeliveryAt || 'Never'} · Last failure:{' '}
-              {endpoint.lastFailedDeliveryAt || 'Never'}
-            </div>
-            <Button type="submit" variant="primary">
-              Save Changes
-            </Button>
-          </form>
-        </Card>
-      ) : (
-        <Card className="overflow-hidden">
-          {deliveries.length === 0 ? (
-            <EmptyState
-              icon={Webhook}
-              title="No deliveries to this endpoint yet"
-              description="Click Send Test above or ingest a matching event."
-            />
-          ) : (
-            <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
-              {deliveries.map((d) => (
-                <button
-                  key={d.id}
-                  type="button"
-                  onClick={() => onSelectDelivery(d.id)}
-                  className="w-full text-left px-5 py-3.5 hover:bg-[#F4F4F5]/70 dark:hover:bg-[#1C1C22]/60 flex items-center justify-between gap-4 transition-colors cursor-pointer"
-                >
-                  <div>
-                    <p className="text-sm font-mono font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                      {d.eventType}
-                    </p>
-                    <p className="text-xs font-mono text-[#71717A] mt-0.5">
-                      {d.id} · Attempts {d.attemptCount}/{d.maxAttempts} · HTTP {d.lastHttpStatus || '—'}
-                    </p>
-                  </div>
-                  <StatusText status={d.status} />
-                </button>
-              ))}
-            </div>
+              <Button type="button" variant="danger" size="sm" onClick={() => setDeleteOpen(true)}>
+                <Trash2 className="w-3.5 h-3.5" />
+                Delete endpoint
+              </Button>
+            </Card>
           )}
-        </Card>
+        </div>
+      ) : (
+        <div className="space-y-5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            {[
+              { label: 'Deliveries', value: deliveries.length.toLocaleString() },
+              { label: 'Succeeded', value: succeededCount.toLocaleString() },
+              { label: 'Failed / DLQ', value: failedCount.toLocaleString() },
+              {
+                label: 'Last success',
+                value: formatRelativeTime(endpoint.lastSuccessfulDeliveryAt),
+                title: formatFullTimestamp(endpoint.lastSuccessfulDeliveryAt),
+              },
+            ].map((stat) => (
+              <Card key={stat.label} className="p-4">
+                <p className="text-xs text-[#71717A]">{stat.label}</p>
+                <p
+                  className="mt-1.5 text-lg font-semibold font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]"
+                  title={stat.title}
+                >
+                  {stat.value}
+                </p>
+              </Card>
+            ))}
+          </div>
+
+          <Card className="overflow-hidden">
+            <CardHeader title="Delivery history" />
+            {deliveries.length === 0 ? (
+              <EmptyState
+                icon={Webhook}
+                title="No deliveries yet"
+                description="Click Send test above or emit a matching event."
+              />
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="text-xs text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
+                    <tr>
+                      <th className="py-2.5 px-5 font-medium">Delivery</th>
+                      <th className="py-2.5 px-4 font-medium">Attempts</th>
+                      <th className="py-2.5 px-4 font-medium">HTTP</th>
+                      <th className="py-2.5 px-4 font-medium">Status</th>
+                      <th className="py-2.5 px-5 font-medium text-right">Time</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
+                    {deliveries.map((d) => (
+                      <tr
+                        key={d.id}
+                        onClick={() => onSelectDelivery(d.id)}
+                        className="hover:bg-[#F4F4F5]/60 dark:hover:bg-[#18181B] cursor-pointer transition-colors"
+                      >
+                        <td className="py-3 px-5 whitespace-nowrap">
+                          <div className="font-mono text-xs text-[#09090B] dark:text-[#FAFAFA]">
+                            {d.eventType}
+                          </div>
+                          <div className="font-mono text-[11px] text-[#71717A]" title={d.id}>
+                            {truncateId(d.id)}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs tabular-nums text-[#52525B] dark:text-[#A1A1AA]">
+                          {d.attemptCount}/{d.maxAttempts}
+                        </td>
+                        <td className="py-3 px-4 font-mono text-xs tabular-nums text-[#52525B] dark:text-[#A1A1AA]">
+                          {d.lastHttpStatus || '—'}
+                        </td>
+                        <td className="py-3 px-4">
+                          <StatusText status={d.status} />
+                        </td>
+                        <td
+                          className="py-3 px-5 font-mono text-xs text-[#71717A] text-right whitespace-nowrap"
+                          title={formatFullTimestamp(d.createdAt)}
+                        >
+                          {formatRelativeTime(d.createdAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </div>
       )}
 
       <SecretRevealModal
@@ -1792,9 +1841,9 @@ export function EndpointDetailAndHistoryView({
 
       <ConfirmModal
         open={rotateSecretOpen}
-        title="Rotate endpoint signing secret?"
-        description="Generates a new whsec_ signing secret immediately. Zenvoket signs payloads with both v1 (new) and v1_prev (previous) during rotation so your receiver can verify either while migrating."
-        confirmLabel="Rotate Signing Secret"
+        title="Rotate signing secret?"
+        description="Generates a new signing secret immediately. Both the new and previous secrets remain valid during rotation."
+        confirmLabel="Rotate secret"
         onConfirm={() => void handleRotateSecret()}
         onCancel={() => setRotateSecretOpen(false)}
       />
@@ -1802,8 +1851,8 @@ export function EndpointDetailAndHistoryView({
       <ConfirmModal
         open={rotateAgentOpen}
         title="Rotate Local Agent token?"
-        description="Your previous hra_ agent token will stop authenticating immediately. You will need to restart scripts/local-agent.mjs with the newly generated token."
-        confirmLabel="Rotate Agent Token"
+        description="Your previous agent token will stop authenticating immediately. Restart your Local Agent CLI with the new token."
+        confirmLabel="Rotate token"
         danger
         onConfirm={() => void handleRotateAgentToken()}
         onCancel={() => setRotateAgentOpen(false)}
@@ -1811,9 +1860,9 @@ export function EndpointDetailAndHistoryView({
 
       <ConfirmModal
         open={deleteOpen}
-        title="Delete webhook endpoint?"
-        description={`Stop delivering future events to ${endpoint.url}? Historical attempts remain in audit records.`}
-        confirmLabel="Delete Endpoint"
+        title="Delete endpoint?"
+        description={`Stop delivering future events to ${endpoint.url}?`}
+        confirmLabel="Delete endpoint"
         danger
         onConfirm={() => void handleDelete()}
         onCancel={() => setDeleteOpen(false)}

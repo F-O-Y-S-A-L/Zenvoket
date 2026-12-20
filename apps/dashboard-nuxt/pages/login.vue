@@ -133,7 +133,7 @@
           </div>
           <div>
             <label class="block text-xs text-slate-300 mb-1">Password</label>
-            <input v-model="password" type="password" required class="w-full rounded-lg border border-slate-700 bg-[#0B1120] px-3 py-2 text-sm text-white" />
+            <input v-model="password" autocomplete="new-password" type="password" required class="w-full rounded-lg border border-slate-700 bg-[#0B1120] px-3 py-2 text-sm text-white" />
           </div>
         </template>
 

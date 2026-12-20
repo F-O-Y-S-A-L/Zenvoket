@@ -1,59 +1,113 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
-  CheckCircle2,
   Eye,
   EyeOff,
-  KeyRound,
   Loader2,
-  Lock,
   Moon,
-  ShieldCheck,
   Sun,
-  Webhook,
 } from 'lucide-react';
 import { apiRequest, getApiBaseUrl, setAuthTokens } from '../api';
-import { Button, Card, CopyButton, FieldLabel, inputBaseClass } from '../components/UiPrimitives';
+import {
+  BrandMark,
+  Button,
+  Card,
+  CopyButton,
+  FieldLabel,
+  inputBaseClass,
+} from '../components/UiPrimitives';
 import type { RouteId, User, Workspace } from '../types';
 
-const CURL_SNIPPET = `curl -X POST http://localhost:3000/api/v1/events \\
-  -H "Authorization: Bearer hr_live_..." \\
-  -H "Idempotency-Key: ord_123_created" \\
+const HERO_CURL_SNIPPET = `curl -X POST https://api.zenvoket.com/api/v1/events \\
+  -H "Authorization: Bearer hr_live_your_api_key" \\
+  -H "Idempotency-Key: order-created-ord_1042" \\
   -H "Content-Type: application/json" \\
   -d '{
     "type": "order.created",
     "data": {
-      "orderId": "ord_123",
-      "amount": 1500,
-      "currency": "BDT"
+      "orderId": "ord_1042",
+      "amount": 2490,
+      "currency": "USD"
     }
   }'`;
 
-const SDK_SNIPPET = `import { ZenvoketClient, constructEvent } from '@zenvoket/sdk-node';
-
-// 1) Ingest events from your backend (POST /api/v1/events)
-const zenvoket = new ZenvoketClient({
-  apiKey: process.env.ZENVOKET_API_KEY!,
-  baseUrl: process.env.ZENVOKET_BASE_URL || 'http://localhost:3000',
+const QUICKSTART_JS_SNIPPET = `// Send an event from your backend whenever important state changes
+const response = await fetch('https://api.zenvoket.com/api/v1/events', {
+  method: 'POST',
+  headers: {
+    'Authorization': \`Bearer \${process.env.ZENVOKET_API_KEY}\`,
+    'Idempotency-Key': 'order-created-ord_1042',
+    'Content-Type': 'application/json',
+  },
+  body: JSON.stringify({
+    type: 'order.created',
+    data: {
+      orderId: 'ord_1042',
+      amount: 2490,
+      currency: 'USD',
+      customerEmail: 'buyer@example.com',
+    },
+  }),
 });
-await zenvoket.events.ingest({
-  type: 'order.created',
-  data: { orderId: 'ord_123', amount: 1500, currency: 'BDT' },
-  idempotencyKey: 'ord_123_created',
-});
 
-// 2) Verify inbound webhooks on your customer endpoint
-app.post('/webhooks', express.raw({ type: 'application/json' }), (req, res) => {
-  const event = constructEvent({
-    rawBody: req.body.toString('utf8'),
-    headers: req.headers,
-    secrets: [process.env.WEBHOOK_SIGNING_SECRET!],
-    toleranceSeconds: 300,
-  });
+if (!response.ok) {
+  throw new Error(\`Event ingestion failed: HTTP \${response.status}\`);
+}
 
-  // Deduplicate by event.id in your receiver database
-  res.status(200).json({ received: event.id });
-});`;
+// 201 Created for new events, 200 OK when Idempotency-Key matches an existing event
+const { eventId, deduplicated, scheduling } = await response.json();
+console.log({ eventId, deduplicated, matchedEndpoints: scheduling.matchedEndpoints });`;
+
+const DELIVERY_STEPS = [
+  {
+    step: '01',
+    title: 'Receive Event',
+    description: 'Your app sends a JSON event once over HTTP POST with an optional idempotency key.',
+  },
+  {
+    step: '02',
+    title: 'Queue',
+    description: 'Events and matched deliveries are saved atomically so nothing is dropped.',
+  },
+  {
+    step: '03',
+    title: 'Deliver',
+    description: 'Requests are signed with HMAC-SHA256 and sent to subscribed customer endpoints.',
+  },
+  {
+    step: '04',
+    title: 'Retry',
+    description: 'Timeouts and 5xx errors retry automatically with exponential backoff.',
+  },
+  {
+    step: '05',
+    title: 'Track',
+    description: 'Inspect status codes, latency, and replay dead-letter deliveries in one click.',
+  },
+];
+
+const CORE_BENEFITS = [
+  {
+    title: 'Reliable delivery',
+    description:
+      'Prevent duplicate events with Idempotency-Key. Temporary endpoint outages trigger automatic backoff retries and circuit breakers, and exhausted attempts move safely to the dead-letter queue for replay.',
+  },
+  {
+    title: 'Webhook security',
+    description:
+      'Every outbound request includes a timestamped HMAC-SHA256 signature with dual-secret rotation support. HTTPS enforcement and private-IP blocking protect your infrastructure from outbound misuse.',
+  },
+  {
+    title: 'Delivery tracking',
+    description:
+      'Review every delivery attempt, HTTP status, roundtrip latency, and redacted headers from a single console. Configure alert rules to catch failing endpoints before customers notice.',
+  },
+  {
+    title: 'Developer experience',
+    description:
+      'Integrate with standard HTTP or the Node.js SDK in minutes. Test safely with the built-in Test Receiver or Local Agent CLI, and manage teams with isolated workspaces and scoped API keys.',
+  },
+];
 
 export function LandingPage({
   darkMode,
@@ -68,46 +122,53 @@ export function LandingPage({
 }) {
   return (
     <div className="min-h-screen bg-[#FAFAFA] dark:bg-[#09090B] text-[#09090B] dark:text-[#FAFAFA]">
-      {/* Strict 3-Zone Top Bar */}
-      <header className="border-b border-[#E4E4E7] dark:border-[#27272A] bg-white/85 dark:bg-[#09090B]/90 backdrop-blur-sm sticky top-0 z-30">
-        <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
+      {/* Top Bar */}
+      <header className="border-b border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA]/90 dark:bg-[#09090B]/90 backdrop-blur-xs sticky top-0 z-30">
+        <div className="max-w-6xl mx-auto px-6 h-14 flex items-center justify-between gap-8">
           <button
             type="button"
             onClick={() => onNavigate('landing')}
-            className="text-base font-bold tracking-tight text-[#09090B] dark:text-[#FAFAFA] whitespace-nowrap shrink-0 font-display cursor-pointer"
+            className="flex items-center gap-2 text-sm font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA] whitespace-nowrap shrink-0 font-display cursor-pointer"
           >
-            Zenvoket
+            <BrandMark size="sm" />
+            <span>Zenvoket</span>
           </button>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[#52525B] dark:text-[#A1A1AA]">
+          <nav
+            aria-label="Landing navigation"
+            className="hidden md:flex items-center gap-6 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA]"
+          >
             <a
-              href="#architecture"
+              href="#how-it-works"
               className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0"
             >
-              Architecture
+              How it works
             </a>
             <a
-              href="#security"
+              href="#benefits"
               className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0"
             >
-              Security
+              Benefits
             </a>
             <a
-              href="#sdk"
+              href="#quickstart"
               className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0"
             >
-              Verification SDK
+              Quickstart
             </a>
-            <button
-              type="button"
-              onClick={() => onNavigate('login')}
-              className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Sign In
-            </button>
           </nav>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {!isAuthenticated && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => onNavigate('login')}
+              >
+                Sign In
+              </Button>
+            )}
             <Button
               type="button"
               variant="primary"
@@ -121,17 +182,14 @@ export function LandingPage({
       </header>
 
       <main>
-        {/* Hero */}
-        <section className="max-w-7xl mx-auto px-6 pt-16 pb-20 lg:pt-20 lg:pb-24 grid lg:grid-cols-12 gap-12 items-center">
-          <div className="lg:col-span-7">
-            <p className="text-xs font-medium text-[#8B5CF6] tracking-wide">
-              Transactional Outbox · HMAC-SHA256 Signing · SSRF-Hardened Delivery
-            </p>
-            <h1 className="mt-4 text-4xl sm:text-5xl font-bold tracking-tight text-[#09090B] dark:text-[#FAFAFA] leading-[1.08] text-balance">
-              Webhook infrastructure engineered for zero silent drops.
+        {/* 1. Hero */}
+        <section className="max-w-6xl mx-auto px-6 pt-16 pb-20 lg:pt-24 lg:pb-24 grid lg:grid-cols-12 gap-12 lg:gap-14 items-center">
+          <div className="lg:col-span-6">
+            <h1 className="text-4xl sm:text-5xl lg:text-[52px] font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA] leading-[1.06] text-balance">
+              Send events once. We handle webhook delivery.
             </h1>
-            <p className="mt-5 text-base text-[#52525B] dark:text-[#A1A1AA] max-w-2xl leading-relaxed">
-              Zenvoket separates event ingestion from outbound HTTP delivery using atomic MongoDB outbox transactions, lease-fenced job workers with exponential backoff, immutable attempt logs, Dead Letter Queue replay, and DNS-pinned SSRF protection.
+            <p className="mt-5 text-base sm:text-[17px] text-[#52525B] dark:text-[#A1A1AA] max-w-lg leading-relaxed">
+              Zenvoket is webhook delivery infrastructure for developers. Send an event to one API endpoint, and we queue, sign, deliver, retry, and log every webhook to your customers.
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <Button
@@ -139,147 +197,341 @@ export function LandingPage({
                 variant="primary"
                 onClick={() => onNavigate(isAuthenticated ? 'dashboard' : 'register')}
               >
-                {isAuthenticated ? 'Go to Dashboard' : 'Create Workspace'}
+                {isAuthenticated ? 'Open Console' : 'Get Started'}
                 <ArrowRight className="w-4 h-4" />
               </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={onToggleTheme}
-                aria-label="Toggle color theme"
-              >
-                {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
-                {darkMode ? 'Light' : 'Dark'}
-              </Button>
+              {isAuthenticated ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => onNavigate('docs')}
+                >
+                  Read Documentation
+                </Button>
+              ) : (
+                <a
+                  href="#quickstart"
+                  className="inline-flex items-center justify-center gap-1.5 h-9 px-4 text-xs sm:text-sm font-medium rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#111114] text-[#09090B] dark:text-[#FAFAFA] hover:bg-[#F4F4F5] dark:hover:bg-[#18181B] transition-colors duration-150 whitespace-nowrap shrink-0"
+                >
+                  Read Documentation
+                </a>
+              )}
             </div>
+            <p className="mt-6 text-xs text-[#71717A] dark:text-[#A1A1AA]">
+              HMAC-SHA256 signed <span aria-hidden="true" className="mx-1.5">·</span> Automatic retries{' '}
+              <span aria-hidden="true" className="mx-1.5">·</span> Dead-letter replay
+            </p>
           </div>
 
-          <div className="lg:col-span-5">
-            <Card className="overflow-hidden">
-              <div className="px-4 py-3 border-b border-[#E4E4E7] dark:border-[#27272A] bg-[#F4F4F5] dark:bg-[#101014] flex items-center justify-between gap-3">
-                <span className="text-xs font-mono font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+          <div className="lg:col-span-6">
+            <div className="rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#111114] overflow-hidden">
+              <div className="px-4 py-2.5 border-b border-[#E4E4E7] dark:border-[#27272A] bg-[#F4F4F5]/70 dark:bg-[#0D0D10] flex items-center justify-between gap-3">
+                <span className="text-xs font-mono text-[#52525B] dark:text-[#A1A1AA]">
                   POST /api/v1/events
                 </span>
-                <div className="flex items-center gap-3">
-                  <span className="text-xs font-mono text-[#10B981]">201 Created</span>
-                  <CopyButton value={CURL_SNIPPET} label="Copy" />
-                </div>
+                <CopyButton value={HERO_CURL_SNIPPET} label="Copy" />
               </div>
-              <pre className="p-4 text-xs font-mono text-[#52525B] dark:text-[#D4D4D8] bg-[#FAFAFA] dark:bg-[#09090B] overflow-x-auto leading-relaxed">
-                {CURL_SNIPPET}
+              <pre className="p-4 sm:p-5 text-xs font-mono text-[#09090B] dark:text-[#D4D4D8] overflow-x-auto leading-relaxed">
+                {HERO_CURL_SNIPPET}
               </pre>
-              <div className="px-4 py-2.5 border-t border-[#E4E4E7] dark:border-[#27272A] flex items-center justify-between text-xs text-[#71717A] font-mono">
-                <span>Atomic Outbox Commit</span>
-                <span>At-Least-Once Delivery</span>
-              </div>
-            </Card>
-          </div>
-        </section>
-
-        {/* Architecture Pillars */}
-        <section id="architecture" className="border-t border-[#E4E4E7] dark:border-[#27272A] py-16 lg:py-20">
-          <div className="max-w-7xl mx-auto px-6">
-            <h2 className="text-2xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
-              End-to-end delivery guarantees
-            </h2>
-            <p className="mt-2 text-sm text-[#52525B] dark:text-[#A1A1AA] max-w-2xl">
-              Every stage of the pipeline is built around durable state transitions, strict workspace isolation, and immutable operational history.
-            </p>
-            <div className="mt-10 grid md:grid-cols-3 gap-6">
-              <Card className="p-6 hover:border-[#8B5CF6]/40 transition-colors duration-150">
-                <Webhook className="w-5 h-5 text-[#8B5CF6]" />
-                <h3 className="mt-4 text-base font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                  Transactional Outbox &amp; Durable Queue
-                </h3>
-                <p className="mt-2 text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
-                  Events, deliveries, and outbox records commit together inside one MongoDB transaction. Standalone dispatchers and lease-fenced workers process jobs without Redis, recover stale leases, and reconcile orphans.
-                </p>
-              </Card>
-              <Card className="p-6 hover:border-[#8B5CF6]/40 transition-colors duration-150">
-                <ShieldCheck className="w-5 h-5 text-[#10B981]" />
-                <h3 className="mt-4 text-base font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                  DNS-Pinned SSRF Defense
-                </h3>
-                <p className="mt-2 text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
-                  Blocks private IPv4/IPv6 ranges, loopback, cloud metadata endpoints, embedded credentials, redirects, and restricted ports while pinning resolved IPs with TLS SNI validation.
-                </p>
-              </Card>
-              <Card className="p-6 hover:border-[#8B5CF6]/40 transition-colors duration-150">
-                <KeyRound className="w-5 h-5 text-[#F59E0B]" />
-                <h3 className="mt-4 text-base font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                  Multi-Tenant RBAC & Secrets
-                </h3>
-                <p className="mt-2 text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
-                  Peppered API key digests, AES-256-GCM envelope-encrypted signing secrets with key versioning, rotating refresh token families with reuse detection, and immutable audit trails.
-                </p>
-              </Card>
             </div>
           </div>
         </section>
 
-        {/* Security & SDK */}
-        <section id="security" className="border-t border-[#E4E4E7] dark:border-[#27272A] py-16 lg:py-20">
-          <div className="max-w-7xl mx-auto px-6 grid lg:grid-cols-2 gap-10 items-start">
-            <div>
-              <h2 className="text-2xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
-                Verifiable webhook signatures
+        {/* 2. How It Works */}
+        <section
+          id="how-it-works"
+          className="border-t border-[#E4E4E7] dark:border-[#27272A] py-16 lg:py-24"
+        >
+          <div className="max-w-6xl mx-auto px-6">
+            <div className="max-w-2xl">
+              <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
+                How it works
               </h2>
-              <p className="mt-2 text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
-                Every outbound request includes canonical HMAC-SHA256 signatures over timestamp, event ID, event type, and raw payload, supporting zero-downtime secret rotation and replay window validation.
+              <p className="mt-2.5 text-sm sm:text-base text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
+                Stop building custom retry workers and delivery logs in every service. Send events to Zenvoket once, and we handle outbound delivery to every subscribed endpoint.
               </p>
-              <ul className="mt-6 space-y-3 text-sm text-[#52525B] dark:text-[#D4D4D8]">
-                <li className="flex items-center gap-2.5">
-                  <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
-                  <span>Constant-time signature verification via @zenvoket/sdk-node</span>
-                </li>
-                <li className="flex items-center gap-2.5">
-                  <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
-                  <span>Per-endpoint concurrency, rate limits, and automatic circuit breakers</span>
-                </li>
-                <li className="flex items-center gap-2.5">
-                  <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
-                  <span>Immutable DeliveryAttempt logs with header redaction and bounded previews</span>
-                </li>
-              </ul>
             </div>
 
-            <div id="sdk">
-              <Card className="overflow-hidden">
-                <div className="px-4 py-3 border-b border-[#E4E4E7] dark:border-[#27272A] bg-[#F4F4F5] dark:bg-[#101014] flex items-center justify-between">
-                  <span className="text-xs font-mono font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                    @zenvoket/sdk-node
-                  </span>
-                  <div className="flex items-center gap-3">
-                    <span className="text-xs font-mono text-[#71717A]">TypeScript</span>
-                    <CopyButton value={SDK_SNIPPET} label="Copy" />
-                  </div>
+            {/* Architecture Diagram */}
+            <figure
+              aria-label="Webhook delivery flow from your application through Zenvoket to customer endpoints"
+              className="mt-10 rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#111114] p-6 sm:p-8"
+            >
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 md:gap-6">
+                <div className="flex-1 min-w-0">
+                  <p className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">Source</p>
+                  <p className="mt-1 text-base font-semibold text-[#09090B] dark:text-[#FAFAFA] font-display">
+                    Your Application
+                  </p>
+                  <p className="mt-1 text-xs font-mono text-[#52525B] dark:text-[#A1A1AA]">
+                    POST /api/v1/events
+                  </p>
                 </div>
-                <pre className="p-4 text-xs font-mono text-[#52525B] dark:text-[#D4D4D8] bg-[#FAFAFA] dark:bg-[#09090B] overflow-x-auto leading-relaxed">
-                  {SDK_SNIPPET}
+
+                <div
+                  aria-hidden="true"
+                  className="flex md:flex-1 items-center gap-2 text-[#A1A1AA] dark:text-[#52525B]"
+                >
+                  <span className="hidden md:block h-px flex-1 bg-[#E4E4E7] dark:bg-[#27272A]" />
+                  <ArrowRight className="w-4 h-4 rotate-90 md:rotate-0 shrink-0 text-[#52525B] dark:text-[#A1A1AA]" />
+                  <span className="hidden md:block h-px flex-1 bg-[#E4E4E7] dark:bg-[#27272A]" />
+                </div>
+
+                <div className="flex-1 min-w-0 md:text-center">
+                  <p className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">Relay</p>
+                  <p className="mt-1 text-base font-semibold text-[#09090B] dark:text-[#FAFAFA] font-display">
+                    Zenvoket
+                  </p>
+                  <p className="mt-1 text-xs font-mono text-[#52525B] dark:text-[#A1A1AA]">
+                    Queue · Sign · Retry
+                  </p>
+                </div>
+
+                <div
+                  aria-hidden="true"
+                  className="flex md:flex-1 items-center gap-2 text-[#A1A1AA] dark:text-[#52525B]"
+                >
+                  <span className="hidden md:block h-px flex-1 bg-[#E4E4E7] dark:bg-[#27272A]" />
+                  <ArrowRight className="w-4 h-4 rotate-90 md:rotate-0 shrink-0 text-[#52525B] dark:text-[#A1A1AA]" />
+                  <span className="hidden md:block h-px flex-1 bg-[#E4E4E7] dark:bg-[#27272A]" />
+                </div>
+
+                <div className="flex-1 min-w-0 md:text-right">
+                  <p className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">Destination</p>
+                  <p className="mt-1 text-base font-semibold text-[#09090B] dark:text-[#FAFAFA] font-display">
+                    Customer Webhook Endpoint
+                  </p>
+                  <p className="mt-1 text-xs font-mono text-[#52525B] dark:text-[#A1A1AA]">
+                    HTTPS POST + HMAC signature
+                  </p>
+                </div>
+              </div>
+            </figure>
+
+            {/* 5-Step Pipeline */}
+            <ol className="mt-10 grid sm:grid-cols-2 lg:grid-cols-5 gap-6 lg:gap-8">
+              {DELIVERY_STEPS.map((item) => (
+                <li
+                  key={item.step}
+                  className="pt-4 border-t border-[#E4E4E7] dark:border-[#27272A]"
+                >
+                  <span className="text-xs font-mono tabular-nums text-[#71717A] dark:text-[#71717A]">
+                    {item.step}
+                  </span>
+                  <h3 className="mt-1.5 text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                    {item.title}
+                  </h3>
+                  <p className="mt-1.5 text-xs sm:text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
+                    {item.description}
+                  </p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </section>
+
+        {/* 3. Core Benefits */}
+        <section
+          id="benefits"
+          className="border-t border-[#E4E4E7] dark:border-[#27272A] py-16 lg:py-24"
+        >
+          <div className="max-w-6xl mx-auto px-6">
+            <div className="max-w-2xl">
+              <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
+                Built for dependable webhook delivery
+              </h2>
+              <p className="mt-2.5 text-sm sm:text-base text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
+                Replace fragile background scripts with predictable delivery, verification, and visibility across every customer endpoint.
+              </p>
+            </div>
+
+            <div className="mt-12 grid md:grid-cols-2 gap-x-12 gap-y-10">
+              {CORE_BENEFITS.map((benefit, index) => (
+                <div
+                  key={benefit.title}
+                  className="pt-5 border-t border-[#E4E4E7] dark:border-[#27272A]"
+                >
+                  <h3 className="text-base font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                    <span className="font-mono text-xs tabular-nums text-[#71717A] mr-2.5">
+                      0{index + 1}
+                    </span>
+                    {benefit.title}
+                  </h3>
+                  <p className="mt-2.5 text-sm text-[#52525B] dark:text-[#A1A1AA] leading-relaxed max-w-prose">
+                    {benefit.description}
+                  </p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        {/* 4. Developer Quickstart */}
+        <section
+          id="quickstart"
+          className="border-t border-[#E4E4E7] dark:border-[#27272A] py-16 lg:py-24"
+        >
+          <div className="max-w-6xl mx-auto px-6 grid lg:grid-cols-12 gap-10 lg:gap-12 items-start">
+            <div className="lg:col-span-5">
+              <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
+                Developer quickstart
+              </h2>
+              <p className="mt-2.5 text-sm sm:text-base text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
+                Send your first event using standard JavaScript fetch—no extra dependencies required. Pass an idempotency key so retries from your app never create duplicate deliveries.
+              </p>
+
+              <ol className="mt-6 space-y-3 text-sm text-[#52525B] dark:text-[#A1A1AA]">
+                <li className="flex gap-3">
+                  <span className="font-mono text-xs tabular-nums text-[#71717A] pt-0.5 shrink-0">
+                    1.
+                  </span>
+                  <span>
+                    Create a workspace and generate an API key with{' '}
+                    <code className="font-mono text-xs text-[#09090B] dark:text-[#FAFAFA]">
+                      events:write
+                    </code>{' '}
+                    access.
+                  </span>
+                </li>
+                <li className="flex gap-3">
+                  <span className="font-mono text-xs tabular-nums text-[#71717A] pt-0.5 shrink-0">
+                    2.
+                  </span>
+                  <span>Add a destination endpoint (or use the built-in Test Receiver).</span>
+                </li>
+                <li className="flex gap-3">
+                  <span className="font-mono text-xs tabular-nums text-[#71717A] pt-0.5 shrink-0">
+                    3.
+                  </span>
+                  <span>
+                    Call{' '}
+                    <code className="font-mono text-xs text-[#09090B] dark:text-[#FAFAFA]">
+                      POST /api/v1/events
+                    </code>{' '}
+                    and track every delivery attempt in real time.
+                  </span>
+                </li>
+              </ol>
+
+              <div className="mt-7">
+                <button
+                  type="button"
+                  onClick={() => onNavigate('docs')}
+                  className="inline-flex items-center gap-1.5 text-sm font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline underline-offset-4 cursor-pointer"
+                >
+                  <span>Read the full documentation</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+                {!isAuthenticated && (
+                  <p className="mt-1.5 text-xs text-[#71717A] dark:text-[#A1A1AA]">
+                    Includes interactive event sender, SDK verification examples, and error reference (sign-in required).
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="lg:col-span-7">
+              <div className="rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#111114] overflow-hidden">
+                <div className="px-4 py-2.5 border-b border-[#E4E4E7] dark:border-[#27272A] bg-[#F4F4F5]/70 dark:bg-[#0D0D10] flex items-center justify-between gap-3">
+                  <span className="text-xs font-mono text-[#52525B] dark:text-[#A1A1AA]">
+                    send-event.js
+                  </span>
+                  <CopyButton value={QUICKSTART_JS_SNIPPET} label="Copy" />
+                </div>
+                <pre className="p-4 sm:p-5 text-xs font-mono text-[#09090B] dark:text-[#D4D4D8] overflow-x-auto leading-relaxed">
+                  {QUICKSTART_JS_SNIPPET}
                 </pre>
-              </Card>
+              </div>
+              <p className="mt-3 text-xs text-[#71717A] dark:text-[#A1A1AA]">
+                Using Node.js or TypeScript?{' '}
+                <code className="font-mono text-[#52525B] dark:text-[#D4D4D8]">
+                  ZenvoketClient
+                </code>{' '}
+                and{' '}
+                <code className="font-mono text-[#52525B] dark:text-[#D4D4D8]">
+                  constructEvent
+                </code>{' '}
+                are included in{' '}
+                <code className="font-mono text-[#52525B] dark:text-[#D4D4D8]">
+                  @zenvoket/sdk-node
+                </code>
+                .
+              </p>
+            </div>
+          </div>
+        </section>
+
+        {/* 5. Final CTA */}
+        <section className="border-t border-[#E4E4E7] dark:border-[#27272A] py-16 lg:py-24">
+          <div className="max-w-3xl mx-auto px-6 text-center">
+            <h2 className="text-2xl sm:text-3xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
+              Start delivering webhooks reliably
+            </h2>
+            <p className="mt-3 text-sm sm:text-base text-[#52525B] dark:text-[#A1A1AA] max-w-xl mx-auto leading-relaxed">
+              Create your first workspace, add a webhook endpoint, and send a signed test event in minutes.
+            </p>
+            <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
+              <Button
+                type="button"
+                variant="primary"
+                onClick={() => onNavigate(isAuthenticated ? 'dashboard' : 'register')}
+              >
+                {isAuthenticated ? 'Open Console' : 'Create your first workspace'}
+                <ArrowRight className="w-4 h-4" />
+              </Button>
+              {!isAuthenticated && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('login')}
+                  className="text-sm font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Already have an account? Sign in
+                </button>
+              )}
             </div>
           </div>
         </section>
       </main>
 
       <footer className="border-t border-[#E4E4E7] dark:border-[#27272A] py-8">
-        <div className="max-w-7xl mx-auto px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#71717A]">
-          <span>Zenvoket Webhook Infrastructure Platform</span>
-          <div className="flex items-center gap-6">
+        <div className="max-w-6xl mx-auto px-6 flex flex-wrap items-center justify-between gap-4 text-xs text-[#71717A]">
+          <span className="font-medium text-[#52525B] dark:text-[#A1A1AA]">Zenvoket</span>
+          <div className="flex flex-wrap items-center gap-5">
+            <a
+              href="#how-it-works"
+              className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors whitespace-nowrap"
+            >
+              How it works
+            </a>
+            <a
+              href="#quickstart"
+              className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors whitespace-nowrap"
+            >
+              Quickstart
+            </a>
             <button
               type="button"
               onClick={() => onNavigate('login')}
-              className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
+              className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer whitespace-nowrap"
             >
               Sign In
             </button>
             <button
               type="button"
               onClick={() => onNavigate('register')}
-              className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
+              className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer whitespace-nowrap"
             >
               Register
+            </button>
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              aria-label="Toggle color theme"
+              className="inline-flex items-center gap-1.5 hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              <span>{darkMode ? 'Light' : 'Dark'}</span>
             </button>
           </div>
         </div>
@@ -425,7 +677,7 @@ export function AuthPages({
       if (!isAllowedOrigin(event.origin)) return;
       if (oauthPopupRef.current && event.source !== oauthPopupRef.current) return;
       const data = event.data;
-      if (!data || data.type !== 'Zenvoket_OAUTH_RESULT') return;
+      if (!data || data.type !== 'ZENVOKET_OAUTH_RESULT') return;
       if (data.purpose === 'delete_reauth') return;
 
       oauthCompletedRef.current = true;
@@ -618,7 +870,7 @@ export function AuthPages({
       return;
     }
     if (isOtpExpired) {
-      setError('This verification code has expired. Click "Resend verification code" to receive a new one.');
+      setError('This verification code has expired. Click "Resend code" to receive a new one.');
       return;
     }
     if (verifyInFlightRef.current || lastAttemptedOtpRef.current === combinedOtp) {
@@ -779,7 +1031,7 @@ export function AuthPages({
         return;
       }
       if (isOtpExpired) {
-        setError('This verification code has expired. Click "Resend verification code" to receive a new one.');
+        setError('This verification code has expired. Click "Resend code" to receive a new one.');
         return;
       }
       if (!verifyInFlightRef.current && lastAttemptedOtpRef.current !== combinedOtp) {
@@ -806,7 +1058,7 @@ export function AuthPages({
           body: { name, email, password },
           skipRefresh: true,
         });
-        onNotify('info', 'Verification code sent', `Check ${res.email} for your 6-digit OTP.`);
+        onNotify('info', 'Verification code sent', `Check ${res.email} for your 6-digit code.`);
         onPendingVerification?.({
           email: res.email,
           expiresAt: res.expiresAt,
@@ -835,11 +1087,12 @@ export function AuthPages({
         onNotify('success', 'Email verified', 'Your account email is now verified.');
         onNavigate('dashboard');
       } else if (mode === 'forgot-password') {
+        setForgotSuccessMessage(null);
         const res = await apiRequest<{ ok: boolean; message: string }>(
           '/auth/forgot-password',
           {
             method: 'POST',
-            body: { email },
+            body: { email: email.trim() },
             skipRefresh: true,
           }
         );
@@ -848,7 +1101,7 @@ export function AuthPages({
       } else if (mode === 'reset-password') {
         const cleanToken = resetToken.trim();
         if (!cleanToken || cleanToken.length < 10) {
-          setError('Reset token is missing or invalid. Please open the link from your password reset email.');
+          setError('Reset token is missing or invalid. Please open the link from your reset email.');
           return;
         }
         if (
@@ -857,7 +1110,7 @@ export function AuthPages({
           !/[a-z]/.test(password) ||
           !/[0-9]/.test(password)
         ) {
-          setError('Password must be at least 8 characters and include uppercase, lowercase, and a number.');
+          setError('Password must be at least 8 characters with uppercase, lowercase, and a number.');
           return;
         }
         if (password !== confirmPassword) {
@@ -875,7 +1128,7 @@ export function AuthPages({
         setResetToken('');
         onClearResetToken?.();
         const successMsg =
-          res.message || 'Your password has been updated. Redirecting you to sign in...';
+          res.message || 'Your password has been updated. Redirecting to sign in...';
         setResetSuccessMessage(successMsg);
         onNotify('success', 'Password updated', 'You can now sign in with your new password.');
       }
@@ -904,7 +1157,7 @@ export function AuthPages({
               body: { email: pendingEmail },
               skipRefresh: true,
             });
-            onNotify('info', 'New code sent', `A fresh 6-digit verification code was sent to ${resent.email}.`);
+            onNotify('info', 'New code sent', `A fresh 6-digit code was sent to ${resent.email}.`);
             onPendingVerification?.({
               email: resent.email,
               expiresAt: resent.expiresAt,
@@ -916,7 +1169,7 @@ export function AuthPages({
           }
         }
 
-        onNotify('info', 'Verification pending', 'Enter the 6-digit code previously sent to your email.');
+        onNotify('info', 'Verification pending', 'Enter the 6-digit code sent to your email.');
         onPendingVerification?.({
           email: pendingEmail,
           expiresAt: pendingExpiresAt,
@@ -931,21 +1184,21 @@ export function AuthPages({
   };
 
   const titleMap = {
-    register: 'Create your Zenvoket account',
-    'verify-otp': 'Verify your email address',
+    register: 'Create your account',
+    'verify-otp': 'Check your email',
     login: 'Sign in to Zenvoket',
-    'verify-email': 'Verify your email address',
+    'verify-email': 'Confirm your email token',
     'forgot-password': 'Reset your password',
     'reset-password': 'Choose a new password',
   };
 
   const subtitleMap = {
-    register: 'Provision a multi-tenant workspace with isolated endpoints and keys.',
-    'verify-otp': 'Enter the 6-digit security code sent to complete account creation.',
-    login: 'Access your webhook pipelines, logs, and delivery inspector.',
-    'verify-email': 'Confirm ownership of your account email address.',
-    'forgot-password': 'Enter your email to receive a 60-minute single-use reset link.',
-    'reset-password': 'Choose a strong new password for your account.',
+    register: 'Create a workspace to start sending and inspecting webhooks.',
+    'verify-otp': 'Enter the 6-digit code sent to complete signup.',
+    login: 'Sign in to manage endpoints, events, and deliveries.',
+    'verify-email': 'Paste the verification token sent to your inbox.',
+    'forgot-password': 'We will email you a single-use link to reset your password.',
+    'reset-password': 'Enter a new password for your account.',
   };
 
   const passwordChecks = {
@@ -974,21 +1227,20 @@ export function AuthPages({
   const passwordsMatch = confirmPassword.length > 0 && password === confirmPassword;
   const resetFormReady =
     hasValidResetToken && passwordCoreScore === 4 && password === confirmPassword && !resetSuccessMessage;
+  const showStrengthMeter = mode === 'reset-password' || (mode === 'register' && password.length > 0);
 
   return (
     <div className="min-h-screen bg-[#FAFAFA] dark:bg-[#09090B] flex flex-col justify-center py-12 px-4 sm:px-6">
-      <div className="sm:mx-auto sm:w-full sm:max-w-md">
+      <div className="sm:mx-auto sm:w-full sm:max-w-sm">
         <button
           type="button"
           onClick={() => onNavigate('landing')}
-          className="flex items-center gap-2 text-base font-bold text-[#09090B] dark:text-[#FAFAFA] mx-auto font-display cursor-pointer"
+          className="flex items-center gap-2 text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA] mx-auto font-display cursor-pointer"
         >
-          <span className="w-6 h-6 rounded-md bg-[#8B5CF6]/15 border border-[#8B5CF6]/40 flex items-center justify-center text-[#8B5CF6]">
-            <Lock className="w-3.5 h-3.5" />
-          </span>
-          Zenvoket
+          <BrandMark size="md" />
+          <span>Zenvoket</span>
         </button>
-        <h1 className="mt-5 text-center text-2xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
+        <h1 className="mt-6 text-center text-2xl font-semibold tracking-tight text-[#09090B] dark:text-[#FAFAFA]">
           {titleMap[mode]}
         </h1>
         <p className="mt-1.5 text-center text-xs sm:text-sm text-[#71717A] dark:text-[#A1A1AA]">
@@ -1005,9 +1257,9 @@ export function AuthPages({
                   type="button"
                   disabled={busy || oauthBusy !== null}
                   onClick={() => void startOAuth('google')}
-                  className="inline-flex items-center justify-center gap-2 h-10 px-3 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15151A] hover:bg-[#F4F4F5] dark:hover:bg-[#1C1C22] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="inline-flex items-center justify-center gap-2 h-9 px-3 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#111114] hover:bg-[#F4F4F5] dark:hover:bg-[#18181B] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <svg className="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                     <path
                       fill="#4285F4"
                       d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
@@ -1025,39 +1277,25 @@ export function AuthPages({
                       d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
                     />
                   </svg>
-                  <span>
-                    {oauthBusy === 'google'
-                      ? 'Connecting...'
-                      : mode === 'register'
-                        ? 'Sign up with Google'
-                        : 'Continue with Google'}
-                  </span>
+                  <span>{oauthBusy === 'google' ? 'Connecting...' : 'Google'}</span>
                 </button>
 
                 <button
                   type="button"
                   disabled={busy || oauthBusy !== null}
                   onClick={() => void startOAuth('github')}
-                  className="inline-flex items-center justify-center gap-2 h-10 px-3 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#15151A] hover:bg-[#F4F4F5] dark:hover:bg-[#1C1C22] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="inline-flex items-center justify-center gap-2 h-9 px-3 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#111114] hover:bg-[#F4F4F5] dark:hover:bg-[#18181B] text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  <svg className="w-4 h-4 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
+                  <svg className="w-3.5 h-3.5 shrink-0 fill-current" viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12Z" />
                   </svg>
-                  <span>
-                    {oauthBusy === 'github'
-                      ? 'Connecting...'
-                      : mode === 'register'
-                        ? 'Sign up with GitHub'
-                        : 'Continue with GitHub'}
-                  </span>
+                  <span>{oauthBusy === 'github' ? 'Connecting...' : 'GitHub'}</span>
                 </button>
               </div>
 
               <div className="relative flex items-center py-1">
                 <div className="grow border-t border-[#E4E4E7] dark:border-[#27272A]" />
-                <span className="mx-3 shrink text-[11px] uppercase tracking-wider text-[#71717A]">
-                  or continue with email
-                </span>
+                <span className="mx-3 shrink text-[11px] text-[#71717A]">or continue with email</span>
                 <div className="grow border-t border-[#E4E4E7] dark:border-[#27272A]" />
               </div>
             </div>
@@ -1096,23 +1334,23 @@ export function AuthPages({
 
             {mode === 'verify-otp' && (
               <div className="space-y-4">
-                <div className="rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-[#F4F4F5]/70 dark:bg-[#101014] px-3.5 py-2.5 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-[11px] font-medium text-[#71717A]">Verification code sent to</p>
-                    <p className="text-xs font-mono font-medium text-[#09090B] dark:text-[#FAFAFA] truncate mt-0.5">
-                      {targetOtpEmail || 'your email address'}
-                    </p>
+                {pendingVerification?.email ? (
+                  <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#E4E4E7] dark:border-[#27272A]">
+                    <div className="min-w-0">
+                      <p className="text-[11px] text-[#71717A]">Code sent to</p>
+                      <p className="text-xs font-mono font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
+                        {pendingVerification.email}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('register')}
+                      className="text-xs text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] hover:underline shrink-0 cursor-pointer"
+                    >
+                      Change
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('register')}
-                    className="text-[11px] font-medium text-[#8B5CF6] hover:underline shrink-0 cursor-pointer"
-                  >
-                    Change
-                  </button>
-                </div>
-
-                {!pendingVerification?.email && (
+                ) : (
                   <div>
                     <FieldLabel htmlFor="otp-email">Email address</FieldLabel>
                     <input
@@ -1129,18 +1367,18 @@ export function AuthPages({
 
                 <div>
                   <div className="flex items-center justify-between mb-2">
-                    <FieldLabel htmlFor="otp-digit-0">6-digit verification code</FieldLabel>
+                    <FieldLabel htmlFor="otp-digit-0">6-digit code</FieldLabel>
                     {expiresRemainingSeconds !== null && (
                       <span
                         className={`text-[11px] font-mono tabular-nums ${
                           isOtpExpired
-                            ? 'text-[#DC2626] dark:text-[#EF4444]'
+                            ? 'text-[#DC2626] dark:text-[#F87171]'
                             : expiresRemainingSeconds <= 60
-                              ? 'text-[#D97706] dark:text-[#F59E0B]'
-                              : 'text-[#71717A] dark:text-[#A1A1AA]'
+                              ? 'text-[#B45309] dark:text-[#FBBF24]'
+                              : 'text-[#71717A]'
                         }`}
                       >
-                        {isOtpExpired ? 'Expired' : `Expires in ${formatCountdown(expiresRemainingSeconds)}`}
+                        {isOtpExpired ? 'Expired' : `Expires ${formatCountdown(expiresRemainingSeconds)}`}
                       </span>
                     )}
                   </div>
@@ -1164,10 +1402,10 @@ export function AuthPages({
                         onChange={(e) => handleOtpDigitChange(index, e.target.value)}
                         onKeyDown={(e) => handleOtpKeyDown(index, e)}
                         onPaste={handleOtpPaste}
-                        className={`h-12 w-full rounded-lg border bg-white dark:bg-[#09090B] text-center text-lg font-mono font-semibold tabular-nums text-[#09090B] dark:text-[#FAFAFA] focus:outline-none focus:ring-2 transition-colors ${
+                        className={`h-12 w-full rounded-lg border bg-white dark:bg-[#09090B] text-center text-lg font-mono font-semibold tabular-nums text-[#09090B] dark:text-[#FAFAFA] focus:outline-none transition-colors ${
                           error
-                            ? 'border-[#EF4444] focus:border-[#EF4444] focus:ring-[#EF4444]/25'
-                            : 'border-[#E4E4E7] dark:border-[#27272A] focus:border-[#8B5CF6] focus:ring-[#8B5CF6]/25'
+                            ? 'border-[#DC2626] dark:border-[#EF4444]'
+                            : 'border-[#E4E4E7] dark:border-[#27272A] focus:border-[#09090B] dark:focus:border-[#FAFAFA]'
                         }`}
                       />
                     ))}
@@ -1175,22 +1413,22 @@ export function AuthPages({
                 </div>
 
                 <div className="flex items-center justify-between text-xs pt-1">
-                  <span className="text-[#71717A] dark:text-[#A1A1AA]">Didn&apos;t receive the email?</span>
+                  <span className="text-[#71717A]">Didn&apos;t receive it?</span>
                   <button
                     type="button"
                     disabled={resendBusy || resendCooldownSeconds > 0 || !targetOtpEmail}
                     onClick={() => void handleResendOtp()}
                     className={`font-medium tabular-nums transition-colors ${
                       resendBusy || resendCooldownSeconds > 0 || !targetOtpEmail
-                        ? 'text-[#71717A] cursor-not-allowed'
-                        : 'text-[#8B5CF6] hover:underline cursor-pointer'
+                        ? 'text-[#A1A1AA] dark:text-[#52525B] cursor-not-allowed'
+                        : 'text-[#09090B] dark:text-[#FAFAFA] hover:underline cursor-pointer'
                     }`}
                   >
                     {resendBusy
                       ? 'Sending...'
                       : resendCooldownSeconds > 0
-                        ? `Resend code in ${resendCooldownSeconds}s`
-                        : 'Resend verification code'}
+                        ? `Resend in ${resendCooldownSeconds}s`
+                        : 'Resend code'}
                   </button>
                 </div>
               </div>
@@ -1214,17 +1452,17 @@ export function AuthPages({
             {mode === 'reset-password' && !hasValidResetToken && !resetSuccessMessage && (
               <div
                 role="alert"
-                className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3.5 py-3 text-xs text-[#DC2626] dark:text-[#EF4444] space-y-2"
+                className="rounded-lg bg-[#FEE2E2]/50 dark:bg-[#DC2626]/10 px-3.5 py-3 text-xs text-[#DC2626] dark:text-[#F87171] space-y-2"
               >
                 <p className="font-medium">
-                  Reset token is missing or invalid. Please open the password reset link from your email.
+                  Reset token is missing or invalid. Open the link from your reset email.
                 </p>
                 <button
                   type="button"
                   onClick={() => onNavigate('forgot-password')}
-                  className="text-[#8B5CF6] hover:underline font-medium cursor-pointer"
+                  className="text-[#09090B] dark:text-[#FAFAFA] underline font-medium cursor-pointer"
                 >
-                  Request a new password reset link
+                  Request a new link
                 </button>
               </div>
             )}
@@ -1242,7 +1480,7 @@ export function AuthPages({
                     disabled={mode === 'reset-password' && (!hasValidResetToken || Boolean(resetSuccessMessage))}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Min 8 chars, upper, lower & digit"
+                    placeholder={mode === 'login' ? 'Enter your password' : 'Min 8 chars, upper, lower & digit'}
                     className={`${inputBaseClass} pr-10`}
                   />
                   <button
@@ -1255,40 +1493,36 @@ export function AuthPages({
                   </button>
                 </div>
 
-                {mode === 'reset-password' && (
+                {showStrengthMeter && (
                   <div className="mt-2.5 space-y-2">
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-[#71717A] dark:text-[#A1A1AA]">Password strength</span>
+                      <span className="text-[#71717A]">Password strength</span>
                       {passwordStrengthLabel && (
                         <span
                           className={`font-medium ${
-                            passwordStrengthLabel === 'Strong'
-                              ? 'text-[#059669] dark:text-[#10B981]'
-                              : passwordStrengthLabel === 'Good'
-                                ? 'text-[#2563EB] dark:text-[#60A5FA]'
-                                : passwordStrengthLabel === 'Fair'
-                                  ? 'text-[#D97706] dark:text-[#F59E0B]'
-                                  : 'text-[#DC2626] dark:text-[#EF4444]'
+                            passwordStrengthLabel === 'Strong' || passwordStrengthLabel === 'Good'
+                              ? 'text-[#15803D] dark:text-[#4ADE80]'
+                              : passwordStrengthLabel === 'Fair'
+                                ? 'text-[#B45309] dark:text-[#FBBF24]'
+                                : 'text-[#DC2626] dark:text-[#F87171]'
                           }`}
                         >
                           {passwordStrengthLabel}
                         </span>
                       )}
                     </div>
-                    <div className="grid grid-cols-4 gap-1.5" aria-hidden="true">
+                    <div className="grid grid-cols-4 gap-1" aria-hidden="true">
                       {[1, 2, 3, 4].map((segment) => {
                         const active =
                           password.length > 0 &&
                           (passwordCoreScore >= segment ||
                             (segment === 4 && passwordCoreScore === 4 && passwordBonus));
                         const color =
-                          passwordStrengthLabel === 'Strong'
-                            ? 'bg-[#10B981]'
-                            : passwordStrengthLabel === 'Good'
-                              ? 'bg-[#3B82F6]'
-                              : passwordStrengthLabel === 'Fair'
-                                ? 'bg-[#F59E0B]'
-                                : 'bg-[#EF4444]';
+                          passwordStrengthLabel === 'Strong' || passwordStrengthLabel === 'Good'
+                            ? 'bg-[#16A34A] dark:bg-[#22C55E]'
+                            : passwordStrengthLabel === 'Fair'
+                              ? 'bg-[#D97706] dark:bg-[#F59E0B]'
+                              : 'bg-[#DC2626] dark:bg-[#EF4444]';
                         return (
                           <div
                             key={segment}
@@ -1299,18 +1533,18 @@ export function AuthPages({
                         );
                       })}
                     </div>
-                    <ul className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                      <li className={passwordChecks.minLength ? 'text-[#059669] dark:text-[#10B981]' : ''}>
-                        {passwordChecks.minLength ? '✓' : '•'} 8+ characters
+                    <ul className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-[#71717A]">
+                      <li className={passwordChecks.minLength ? 'text-[#15803D] dark:text-[#4ADE80]' : ''}>
+                        {passwordChecks.minLength ? '✓' : '·'} 8+ characters
                       </li>
-                      <li className={passwordChecks.hasUpper ? 'text-[#059669] dark:text-[#10B981]' : ''}>
-                        {passwordChecks.hasUpper ? '✓' : '•'} Uppercase letter
+                      <li className={passwordChecks.hasUpper ? 'text-[#15803D] dark:text-[#4ADE80]' : ''}>
+                        {passwordChecks.hasUpper ? '✓' : '·'} Uppercase letter
                       </li>
-                      <li className={passwordChecks.hasLower ? 'text-[#059669] dark:text-[#10B981]' : ''}>
-                        {passwordChecks.hasLower ? '✓' : '•'} Lowercase letter
+                      <li className={passwordChecks.hasLower ? 'text-[#15803D] dark:text-[#4ADE80]' : ''}>
+                        {passwordChecks.hasLower ? '✓' : '·'} Lowercase letter
                       </li>
-                      <li className={passwordChecks.hasNumber ? 'text-[#059669] dark:text-[#10B981]' : ''}>
-                        {passwordChecks.hasNumber ? '✓' : '•'} Number (0-9)
+                      <li className={passwordChecks.hasNumber ? 'text-[#15803D] dark:text-[#4ADE80]' : ''}>
+                        {passwordChecks.hasNumber ? '✓' : '·'} Number (0–9)
                       </li>
                     </ul>
                   </div>
@@ -1345,8 +1579,8 @@ export function AuthPages({
                   <p
                     className={`mt-1.5 text-[11px] font-medium ${
                       passwordsMatch
-                        ? 'text-[#059669] dark:text-[#10B981]'
-                        : 'text-[#DC2626] dark:text-[#EF4444]'
+                        ? 'text-[#15803D] dark:text-[#4ADE80]'
+                        : 'text-[#DC2626] dark:text-[#F87171]'
                     }`}
                   >
                     {passwordsMatch ? 'Passwords match' : 'Passwords do not match'}
@@ -1358,7 +1592,7 @@ export function AuthPages({
             {error && (
               <div
                 role="alert"
-                className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3 py-2 text-xs text-[#DC2626] dark:text-[#EF4444]"
+                className="rounded-lg bg-[#FEE2E2]/50 dark:bg-[#DC2626]/10 px-3 py-2 text-xs text-[#DC2626] dark:text-[#F87171]"
               >
                 {error}
               </div>
@@ -1367,10 +1601,10 @@ export function AuthPages({
             {mode === 'forgot-password' && forgotSuccessMessage && (
               <div
                 role="status"
-                className="rounded-lg border border-[#10B981]/40 bg-[#10B981]/10 px-3.5 py-3 text-xs text-[#059669] dark:text-[#10B981] space-y-1.5"
+                className="rounded-lg bg-[#DCFCE7]/50 dark:bg-[#16A34A]/10 px-3.5 py-3 text-xs text-[#15803D] dark:text-[#4ADE80] space-y-1"
               >
-                <p className="font-semibold">Check your email inbox</p>
-                <p className="text-[#047857] dark:text-[#A7F3D0] leading-relaxed">
+                <p className="font-medium">Check your email inbox</p>
+                <p className="text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
                   {forgotSuccessMessage} Reset links expire after 60 minutes.
                 </p>
               </div>
@@ -1379,35 +1613,33 @@ export function AuthPages({
             {mode === 'reset-password' && resetSuccessMessage && (
               <div
                 role="status"
-                className="rounded-lg border border-[#10B981]/40 bg-[#10B981]/10 px-3.5 py-3 text-xs text-[#059669] dark:text-[#10B981] space-y-1.5"
+                className="rounded-lg bg-[#DCFCE7]/50 dark:bg-[#16A34A]/10 px-3.5 py-3 text-xs text-[#15803D] dark:text-[#4ADE80] space-y-1.5"
               >
-                <p className="font-semibold">Password reset successful</p>
-                <p className="text-[#047857] dark:text-[#A7F3D0] leading-relaxed">
+                <p className="font-medium">Password updated</p>
+                <p className="text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
                   {resetSuccessMessage}
                 </p>
                 <button
                   type="button"
                   onClick={() => onNavigate('login')}
-                  className="text-[#8B5CF6] hover:underline font-medium cursor-pointer"
+                  className="text-[#09090B] dark:text-[#FAFAFA] underline font-medium cursor-pointer"
                 >
-                  Continue to sign in now
+                  Sign in now
                 </button>
               </div>
             )}
 
             {mode === 'verify-otp' ? (
-              <div className="flex items-center justify-center gap-2 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#101014] px-3 py-2.5 text-xs text-[#71717A] dark:text-[#A1A1AA]">
+              <div className="flex items-center justify-center gap-2 pt-1 text-xs text-[#71717A]">
                 {busy ? (
                   <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#8B5CF6]" />
-                    <span className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                      Verifying code &amp; creating your workspace...
-                    </span>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#09090B] dark:text-[#FAFAFA]" />
+                    <span className="text-[#09090B] dark:text-[#FAFAFA]">Verifying code...</span>
                   </>
                 ) : isOtpExpired ? (
-                  <span>Code expired — click &ldquo;Resend verification code&rdquo; above to get a new code.</span>
+                  <span>Code expired. Request a new code above.</span>
                 ) : (
-                  <span>Verification starts automatically as soon as all 6 digits are entered.</span>
+                  <span>Verifies automatically when all 6 digits are entered.</span>
                 )}
               </div>
             ) : (
@@ -1424,7 +1656,7 @@ export function AuthPages({
                 {busy
                   ? 'Please wait...'
                   : mode === 'register'
-                    ? 'Continue & Send Code'
+                    ? 'Continue'
                     : mode === 'login'
                       ? 'Sign In'
                       : mode === 'verify-email'
@@ -1436,12 +1668,12 @@ export function AuthPages({
             )}
           </form>
 
-          <div className="mt-6 pt-4 border-t border-[#E4E4E7] dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2 text-xs text-[#71717A] dark:text-[#A1A1AA]">
+          <div className="mt-6 pt-4 border-t border-[#E4E4E7] dark:border-[#27272A] flex flex-wrap items-center justify-between gap-2 text-xs text-[#71717A]">
             {mode !== 'login' && (
               <button
                 type="button"
                 onClick={() => onNavigate('login')}
-                className="hover:text-[#8B5CF6] transition-colors cursor-pointer"
+                className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
               >
                 Back to sign in
               </button>
@@ -1451,14 +1683,14 @@ export function AuthPages({
                 <button
                   type="button"
                   onClick={() => onNavigate('register')}
-                  className="hover:text-[#8B5CF6] transition-colors cursor-pointer"
+                  className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
                 >
                   Create an account
                 </button>
                 <button
                   type="button"
                   onClick={() => onNavigate('forgot-password')}
-                  className="hover:text-[#8B5CF6] transition-colors cursor-pointer"
+                  className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
                 >
                   Forgot password?
                 </button>
@@ -1468,7 +1700,7 @@ export function AuthPages({
               <button
                 type="button"
                 onClick={() => onNavigate('verify-otp')}
-                className="hover:text-[#8B5CF6] transition-colors cursor-pointer"
+                className="hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
               >
                 Have a 6-digit code?
               </button>

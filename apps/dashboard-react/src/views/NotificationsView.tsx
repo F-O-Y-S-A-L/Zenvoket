@@ -1,28 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  Bell,
-  Check,
-  CheckCheck,
-  Mail,
-  Plus,
-  RefreshCw,
-  Settings2,
-  Sliders,
-  Trash2,
-} from 'lucide-react';
+import { Bell, Check, CheckCheck, Plus, RefreshCw, Sliders } from 'lucide-react';
 import { apiRequest, subscribeWorkspaceStream } from '../api';
 import {
+  ActionMenu,
+  type ActionMenuItem,
   Button,
   Card,
   CardHeader,
   ConfirmModal,
   EmptyState,
   FieldLabel,
+  formatFullTimestamp,
+  formatRelativeTime,
   inputBaseClass,
+  Modal,
   PageHeader,
-  SegmentedControl,
   SkeletonRows,
   StatusText,
+  ToggleSwitch,
 } from '../components/UiPrimitives';
 import type {
   AlertRuleItem,
@@ -34,10 +29,10 @@ import type {
 } from '../types';
 
 const RULE_TYPE_LABELS: Record<AlertRuleType, string> = {
-  retry_exhausted: 'Retry Exhaustion (Moved to DLQ)',
-  delivery_failed: 'Delivery Failure',
-  endpoint_failing: 'Endpoint Failing Threshold',
-  endpoint_recovered: 'Endpoint Recovered',
+  retry_exhausted: 'Retry exhausted (DLQ)',
+  delivery_failed: 'Delivery failure',
+  endpoint_failing: 'Endpoint failing threshold',
+  endpoint_recovered: 'Endpoint recovered',
 };
 
 export function NotificationsCenterView({
@@ -55,7 +50,6 @@ export function NotificationsCenterView({
 }) {
   const [tab, setTab] = useState<'inbox' | 'rules' | 'preferences'>('inbox');
 
-  // Inbox state
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -65,7 +59,6 @@ export function NotificationsCenterView({
   const [inboxLoading, setInboxLoading] = useState(true);
   const [inboxError, setInboxError] = useState<string | null>(null);
 
-  // Rules state
   const [rules, setRules] = useState<AlertRuleItem[]>([]);
   const [endpoints, setEndpoints] = useState<EndpointItem[]>([]);
   const [rulesLoading, setRulesLoading] = useState(true);
@@ -84,7 +77,6 @@ export function NotificationsCenterView({
   const [ruleEmail, setRuleEmail] = useState(true);
   const [ruleSaving, setRuleSaving] = useState(false);
 
-  // Preferences state
   const [prefs, setPrefs] = useState<NotificationPreference | null>(null);
   const [prefsLoading, setPrefsLoading] = useState(true);
   const [prefsSaving, setPrefsSaving] = useState(false);
@@ -199,7 +191,7 @@ export function NotificationsCenterView({
         return next;
       });
     } catch (err) {
-      onNotify('error', 'Failed to mark notification read', (err as Error).message);
+      onNotify('error', 'Failed to mark read', (err as Error).message);
     }
   };
 
@@ -214,7 +206,7 @@ export function NotificationsCenterView({
       );
       setUnreadCount(0);
       onUnreadCountChange(0);
-      onNotify('success', 'All notifications marked read', `${res.markedCount} updated`);
+      onNotify('success', 'All marked read', `${res.markedCount} updated`);
     } catch (err) {
       onNotify('error', 'Failed to mark all read', (err as Error).message);
     }
@@ -254,12 +246,16 @@ export function NotificationsCenterView({
     e.preventDefault();
     setRuleSaving(true);
     try {
-      const failureRateVal = ruleFailureRate.trim() ? Number(ruleFailureRate) : null;
+      const failureRateVal =
+        ruleType === 'endpoint_failing' && ruleFailureRate.trim()
+          ? Number(ruleFailureRate)
+          : null;
       const body = {
         name: ruleName.trim(),
         ...(editingRule ? {} : { ruleType }),
         endpointId: ruleEndpointId || null,
-        consecutiveFailuresThreshold: Math.max(1, Number(ruleFailuresThreshold) || 1),
+        consecutiveFailuresThreshold:
+          ruleType === 'endpoint_failing' ? Math.max(1, Number(ruleFailuresThreshold) || 1) : 1,
         failureRateThresholdPercent: failureRateVal,
         windowMinutes: Math.max(1, Number(ruleWindowMin) || 15),
         cooldownMinutes: Math.max(0, Number(ruleCooldownMin) || 0),
@@ -282,7 +278,7 @@ export function NotificationsCenterView({
       setEditingRule(null);
       await loadRulesAndEndpoints();
     } catch (err) {
-      onNotify('error', 'Failed to save alert rule', (err as Error).message);
+      onNotify('error', 'Failed to save rule', (err as Error).message);
     } finally {
       setRuleSaving(false);
     }
@@ -295,7 +291,7 @@ export function NotificationsCenterView({
         body: { enabled: !rule.enabled },
       });
       setRules((prev) => prev.map((r) => (r.id === rule.id ? { ...r, enabled: !r.enabled } : r)));
-      onNotify('info', `Alert rule ${!rule.enabled ? 'enabled' : 'paused'}`, rule.name);
+      onNotify('info', `Rule ${!rule.enabled ? 'enabled' : 'paused'}`, rule.name);
     } catch (err) {
       onNotify('error', 'Failed to update rule', (err as Error).message);
     }
@@ -333,7 +329,7 @@ export function NotificationsCenterView({
         }
       );
       setPrefs(res.preferences);
-      onNotify('success', 'Notification preferences saved');
+      onNotify('success', 'Preferences saved');
     } catch (err) {
       onNotify('error', 'Failed to save preferences', (err as Error).message);
     } finally {
@@ -342,41 +338,62 @@ export function NotificationsCenterView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Alert & Notification Center"
-        description="Real-time delivery alerts, endpoint outage/recovery monitoring, deduplication rules, and delivery channels"
+        title="Alerts"
+        description="Delivery notifications, threshold rules, and personal channel preferences."
         actions={
           <>
-            <SegmentedControl
-              value={tab}
-              onChange={setTab}
-              options={[
-                { value: 'inbox', label: `Inbox (${unreadCount})` },
-                { value: 'rules', label: `Alert Rules (${rules.length})` },
-                { value: 'preferences', label: 'Preferences' },
-              ]}
-            />
             {tab === 'inbox' && unreadCount > 0 && (
               <Button type="button" variant="secondary" size="sm" onClick={() => void handleMarkAllRead()}>
                 <CheckCheck className="w-3.5 h-3.5" />
-                Mark All Read
+                Mark all read
               </Button>
             )}
             {tab === 'rules' && canManageRules && (
               <Button type="button" variant="primary" size="sm" onClick={openCreateRule}>
                 <Plus className="w-3.5 h-3.5" />
-                New Alert Rule
+                New rule
               </Button>
             )}
           </>
         }
       />
 
+      {/* Underline tabs */}
+      <div className="flex items-center gap-1 border-b border-[#E4E4E7] dark:border-[#27272A]">
+        {(
+          [
+            { id: 'inbox', label: `Inbox (${unreadCount})` },
+            { id: 'rules', label: `Rules (${rules.length})` },
+            { id: 'preferences', label: 'Preferences' },
+          ] as const
+        ).map((item) => {
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setTab(item.id)}
+              className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                active
+                  ? 'border-[#09090B] dark:border-[#FAFAFA] text-[#09090B] dark:text-[#FAFAFA]'
+                  : 'border-transparent text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]'
+              }`}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
       {tab === 'inbox' && (
         <div className="space-y-4">
           {inboxError && (
-            <div className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#EF4444] flex items-center justify-between gap-3">
+            <div
+              role="alert"
+              className="rounded-lg border border-[#DC2626]/30 bg-[#DC2626]/5 px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#F87171] flex items-center justify-between gap-3"
+            >
               <span>Unable to load notifications: {inboxError}</span>
               <Button type="button" variant="secondary" size="sm" onClick={() => void loadInbox()}>
                 Retry
@@ -384,56 +401,58 @@ export function NotificationsCenterView({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-3">
-            <SegmentedControl
+          <div className="flex flex-wrap items-center gap-2.5">
+            <select
               value={unreadOnly ? 'unread' : 'all'}
-              onChange={(v) => setUnreadOnly(v === 'unread')}
-              options={[
-                { value: 'all', label: 'All History' },
-                { value: 'unread', label: `Unread (${unreadCount})` },
-              ]}
-            />
+              onChange={(e) => setUnreadOnly(e.target.value === 'unread')}
+              aria-label="Filter read status"
+              className={`${inputBaseClass} w-36 py-1.5 text-xs`}
+            >
+              <option value="all">All alerts</option>
+              <option value="unread">Unread only</option>
+            </select>
             <select
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
-              aria-label="Filter notifications by category"
-              className={`${inputBaseClass} w-52 py-1.5 text-xs`}
+              aria-label="Filter by category"
+              className={`${inputBaseClass} w-48 py-1.5 text-xs`}
             >
-              <option value="">All Categories</option>
-              <option value="retry_exhausted">Retry Exhausted (DLQ)</option>
-              <option value="delivery_failed">Delivery Failed</option>
-              <option value="endpoint_failing">Endpoint Failing</option>
-              <option value="endpoint_recovered">Endpoint Recovered</option>
+              <option value="">All categories</option>
+              <option value="retry_exhausted">Retry exhausted (DLQ)</option>
+              <option value="delivery_failed">Delivery failed</option>
+              <option value="endpoint_failing">Endpoint failing</option>
+              <option value="endpoint_recovered">Endpoint recovered</option>
             </select>
             <select
               value={severityFilter}
               onChange={(e) => setSeverityFilter(e.target.value)}
-              aria-label="Filter notifications by severity"
-              className={`${inputBaseClass} w-40 py-1.5 text-xs`}
+              aria-label="Filter by severity"
+              className={`${inputBaseClass} w-36 py-1.5 text-xs`}
             >
-              <option value="">All Severities</option>
+              <option value="">All severities</option>
               <option value="critical">Critical</option>
               <option value="warning">Warning</option>
               <option value="info">Info</option>
             </select>
-            <Button type="button" variant="secondary" size="sm" onClick={() => void loadInbox()}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Refresh notifications"
+              onClick={() => void loadInbox()}
+            >
               <RefreshCw className={`w-3.5 h-3.5 ${inboxLoading ? 'animate-spin' : ''}`} />
-              Refresh
             </Button>
           </div>
 
           <Card className="overflow-hidden">
             {inboxLoading ? (
-              <SkeletonRows rows={5} cols={4} />
+              <SkeletonRows rows={5} cols={3} />
             ) : notifications.length === 0 ? (
               <EmptyState
                 icon={Bell}
-                title={unreadOnly ? 'No unread notifications' : 'No alert notifications yet'}
-                description={
-                  unreadOnly
-                    ? 'You are all caught up in this workspace.'
-                    : 'Alerts trigger automatically when webhook deliveries fail, exhaust retries, or endpoints recover.'
-                }
+                title={unreadOnly ? 'All caught up' : 'No alerts yet'}
+                description="Alerts appear when deliveries fail, exhaust retries, or recover."
               />
             ) : (
               <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
@@ -442,54 +461,45 @@ export function NotificationsCenterView({
                   return (
                     <div
                       key={n.id}
-                      className={`p-4 sm:px-5 flex flex-col sm:flex-row sm:items-start justify-between gap-4 transition-colors ${
-                        isUnread
-                          ? 'bg-[#8B5CF6]/[0.04] dark:bg-[#8B5CF6]/[0.07]'
-                          : 'hover:bg-[#F4F4F5]/60 dark:hover:bg-[#1C1C22]/50'
-                      }`}
+                      className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[#F4F4F5]/60 dark:hover:bg-[#18181B] transition-colors"
                     >
-                      <div className="min-w-0 space-y-1.5">
+                      <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2.5">
-                          {isUnread && (
-                            <span
-                              className="w-2 h-2 rounded-xs bg-[#8B5CF6] shrink-0"
-                              title="Unread"
-                            />
-                          )}
                           <StatusText status={n.severity} />
-                          <span className="font-mono text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                            {RULE_TYPE_LABELS[n.category]}
+                          <span
+                            className={`text-sm truncate ${
+                              isUnread
+                                ? 'font-semibold text-[#09090B] dark:text-[#FAFAFA]'
+                                : 'font-medium text-[#52525B] dark:text-[#A1A1AA]'
+                            }`}
+                          >
+                            {n.title}
                           </span>
-                          {n.emailSent && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-mono text-[#71717A] dark:text-[#A1A1AA]">
-                              <Mail className="w-3 h-3" /> Email sent
-                            </span>
-                          )}
+                          <span
+                            className="text-[11px] font-mono text-[#71717A]"
+                            title={formatFullTimestamp(n.createdAt)}
+                          >
+                            {formatRelativeTime(n.createdAt)}
+                          </span>
                         </div>
-                        <p className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                          {n.title}
-                        </p>
-                        <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
-                          {n.message}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-3 pt-0.5 text-[11px] font-mono text-[#71717A]">
-                          <span>{new Date(n.createdAt).toLocaleString()}</span>
+                        <div className="flex flex-wrap items-center gap-3 text-xs text-[#71717A]">
+                          <span className="truncate max-w-2xl">{n.message}</span>
                           {n.deliveryId && (
                             <button
                               type="button"
                               onClick={() => onSelectDelivery(n.deliveryId!)}
-                              className="text-[#8B5CF6] hover:underline cursor-pointer"
+                              className="font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline shrink-0 cursor-pointer"
                             >
-                              Inspect Delivery ({n.deliveryId})
+                              Inspect delivery
                             </button>
                           )}
                           {n.endpointId && (
                             <button
                               type="button"
                               onClick={() => onSelectEndpoint(n.endpointId!)}
-                              className="text-[#8B5CF6] hover:underline cursor-pointer"
+                              className="font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline shrink-0 cursor-pointer"
                             >
-                              View Endpoint
+                              View endpoint
                             </button>
                           )}
                         </div>
@@ -499,15 +509,15 @@ export function NotificationsCenterView({
                         {isUnread ? (
                           <Button
                             type="button"
-                            variant="secondary"
+                            variant="ghost"
                             size="sm"
                             onClick={() => void handleMarkRead(n)}
                           >
                             <Check className="w-3.5 h-3.5" />
-                            Mark Read
+                            Mark read
                           </Button>
                         ) : (
-                          <span className="text-[11px] font-mono text-[#71717A]">Read</span>
+                          <span className="text-[11px] text-[#71717A] px-2">Read</span>
                         )}
                       </div>
                     </div>
@@ -525,7 +535,7 @@ export function NotificationsCenterView({
                 size="sm"
                 onClick={() => void loadInbox(nextCursor)}
               >
-                Load Older Notifications
+                Load older alerts
               </Button>
             </div>
           )}
@@ -533,352 +543,119 @@ export function NotificationsCenterView({
       )}
 
       {tab === 'rules' && (
-        <div className="space-y-6">
-          {ruleFormOpen && (
-            <Card className="border-[#8B5CF6]/40">
-              <CardHeader
-                title={editingRule ? 'Edit Alert Rule' : 'Create Alert Rule'}
-                description="Configure alert thresholds, evaluation windows, cooldown deduplication, and delivery channels"
-              />
-              <form onSubmit={(e) => void handleSaveRule(e)} className="p-5 space-y-4">
-                <div className="grid sm:grid-cols-2 gap-4">
-                  <div>
-                    <FieldLabel htmlFor="rule-name">Rule Name</FieldLabel>
-                    <input
-                      id="rule-name"
-                      type="text"
-                      required
-                      minLength={2}
-                      value={ruleName}
-                      onChange={(e) => setRuleName(e.target.value)}
-                      placeholder="Critical billing endpoint outage"
-                      className={inputBaseClass}
-                    />
-                  </div>
-                  <div>
-                    <FieldLabel htmlFor="rule-type">Trigger Condition</FieldLabel>
-                    <select
-                      id="rule-type"
-                      value={ruleType}
-                      disabled={Boolean(editingRule)}
-                      onChange={(e) => setRuleType(e.target.value as AlertRuleType)}
-                      className={inputBaseClass}
-                    >
-                      <option value="endpoint_failing">Endpoint Failing Threshold</option>
-                      <option value="retry_exhausted">Retry Exhausted (Moved to DLQ)</option>
-                      <option value="delivery_failed">Delivery Failure</option>
-                      <option value="endpoint_recovered">Endpoint Recovered</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="grid sm:grid-cols-4 gap-4">
-                  <div className="sm:col-span-2">
-                    <FieldLabel htmlFor="rule-ep">Scope to Endpoint (Optional)</FieldLabel>
-                    <select
-                      id="rule-ep"
-                      value={ruleEndpointId}
-                      onChange={(e) => setRuleEndpointId(e.target.value)}
-                      className={inputBaseClass}
-                    >
-                      <option value="">All Workspace Endpoints</option>
-                      {endpoints.map((ep) => (
-                        <option key={ep.id} value={ep.id}>
-                          {ep.url}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <FieldLabel htmlFor="rule-consec">Consecutive Failures</FieldLabel>
-                    <input
-                      id="rule-consec"
-                      type="number"
-                      min={1}
-                      max={100}
-                      value={ruleFailuresThreshold}
-                      onChange={(e) => setRuleFailuresThreshold(e.target.value)}
-                      className={`${inputBaseClass} font-mono`}
-                    />
-                  </div>
-                  <div>
-                    <FieldLabel htmlFor="rule-rate">Failure Rate % (Opt)</FieldLabel>
-                    <input
-                      id="rule-rate"
-                      type="number"
-                      min={1}
-                      max={100}
-                      placeholder="e.g. 50"
-                      value={ruleFailureRate}
-                      onChange={(e) => setRuleFailureRate(e.target.value)}
-                      className={`${inputBaseClass} font-mono`}
-                    />
-                  </div>
-                </div>
-
-                <div className="grid sm:grid-cols-2 gap-4">
-                  <div>
-                    <FieldLabel htmlFor="rule-window">Evaluation Window (Minutes)</FieldLabel>
-                    <input
-                      id="rule-window"
-                      type="number"
-                      min={1}
-                      max={1440}
-                      value={ruleWindowMin}
-                      onChange={(e) => setRuleWindowMin(e.target.value)}
-                      className={`${inputBaseClass} font-mono`}
-                    />
-                  </div>
-                  <div>
-                    <FieldLabel htmlFor="rule-cooldown">Deduplication Cooldown (Minutes)</FieldLabel>
-                    <input
-                      id="rule-cooldown"
-                      type="number"
-                      min={0}
-                      max={1440}
-                      value={ruleCooldownMin}
-                      onChange={(e) => setRuleCooldownMin(e.target.value)}
-                      className={`${inputBaseClass} font-mono`}
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-6 pt-1">
-                  <label className="inline-flex items-center gap-2 text-xs text-[#09090B] dark:text-[#FAFAFA] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={ruleInApp}
-                      onChange={(e) => setRuleInApp(e.target.checked)}
-                      className="accent-[#8B5CF6]"
-                    />
-                    In-App Notification Center
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-xs text-[#09090B] dark:text-[#FAFAFA] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={ruleEmail}
-                      onChange={(e) => setRuleEmail(e.target.checked)}
-                      className="accent-[#8B5CF6]"
-                    />
-                    Email Notifications
-                  </label>
-                </div>
-
-                <div className="flex items-center gap-3 pt-2">
-                  <Button type="submit" variant="primary" disabled={ruleSaving}>
-                    {ruleSaving ? 'Saving...' : editingRule ? 'Update Rule' : 'Create Rule'}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    onClick={() => {
-                      setRuleFormOpen(false);
-                      setEditingRule(null);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                </div>
-              </form>
-            </Card>
-          )}
-
-          <Card className="overflow-hidden">
-            <CardHeader
-              title="Configured Alert Rules"
-              description="Workspace alert rules evaluated on every failure, retry exhaustion, and endpoint recovery"
+        <Card className="overflow-hidden">
+          <CardHeader title="Alert rules" />
+          {rulesLoading ? (
+            <SkeletonRows rows={4} cols={4} />
+          ) : rules.length === 0 ? (
+            <EmptyState
+              icon={Sliders}
+              title="No alert rules"
+              description="Create a rule to get notified when deliveries fail or endpoints recover."
+              actionLabel={canManageRules ? 'New rule' : undefined}
+              onAction={canManageRules ? openCreateRule : undefined}
             />
-            {rulesLoading ? (
-              <SkeletonRows rows={4} cols={5} />
-            ) : rules.length === 0 ? (
-              <EmptyState
-                icon={Sliders}
-                title="No alert rules configured"
-                description="Create an alert rule to notify workspace members when deliveries fail or endpoints recover."
-                actionLabel={canManageRules ? 'New Alert Rule' : undefined}
-                onAction={canManageRules ? openCreateRule : undefined}
-              />
-            ) : (
-              <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
-                {rules.map((rule) => (
+          ) : (
+            <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
+              {rules.map((rule) => {
+                const menuItems: ActionMenuItem[] = canManageRules
+                  ? [
+                      {
+                        label: rule.enabled ? 'Pause rule' : 'Enable rule',
+                        onClick: () => void handleToggleRule(rule),
+                      },
+                      { label: 'Edit rule', onClick: () => openEditRule(rule) },
+                      {
+                        label: 'Delete rule',
+                        danger: true,
+                        onClick: () => setDeleteTarget(rule),
+                      },
+                    ]
+                  : [];
+
+                return (
                   <div
                     key={rule.id}
-                    className="p-4 sm:px-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                    className="px-5 py-3.5 flex items-center justify-between gap-4 hover:bg-[#F4F4F5]/60 dark:hover:bg-[#18181B] transition-colors"
                   >
-                    <div className="min-w-0 space-y-1">
+                    <div className="min-w-0 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2.5">
                         <span className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
                           {rule.name}
                         </span>
                         <StatusText status={rule.enabled ? 'enabled' : 'disabled'} />
                       </div>
-                      <p className="text-xs font-mono text-[#71717A] dark:text-[#A1A1AA]">
+                      <p className="text-xs text-[#71717A] truncate">
                         {RULE_TYPE_LABELS[rule.ruleType]} ·{' '}
                         {rule.endpointId
                           ? endpointUrlById.get(rule.endpointId) || rule.endpointId
                           : 'All endpoints'}
+                        {rule.ruleType === 'endpoint_failing' &&
+                          ` · ≥ ${rule.consecutiveFailuresThreshold} consecutive`}
+                        {` · ${rule.cooldownMinutes}m cooldown`}
                       </p>
-                      <div className="flex flex-wrap items-center gap-4 text-[11px] font-mono text-[#52525B] dark:text-[#A1A1AA]">
-                        {rule.ruleType === 'endpoint_failing' && (
-                          <span>
-                            Threshold: ≥ {rule.consecutiveFailuresThreshold} consecutive
-                            {rule.failureRateThresholdPercent != null
-                              ? ` or ≥ ${rule.failureRateThresholdPercent}% in ${rule.windowMinutes}m`
-                              : ''}
-                          </span>
-                        )}
-                        <span>Cooldown: {rule.cooldownMinutes}m</span>
-                        <span>
-                          Channels:{' '}
-                          {[
-                            rule.channels.inApp ? 'In-App' : null,
-                            rule.channels.email ? 'Email' : null,
-                          ]
-                            .filter(Boolean)
-                            .join(', ') || 'None'}
-                        </span>
-                        {rule.lastTriggeredAt && (
-                          <span>Last triggered: {new Date(rule.lastTriggeredAt).toLocaleString()}</span>
-                        )}
-                      </div>
                     </div>
-
-                    {canManageRules && (
-                      <div className="flex items-center gap-2 shrink-0">
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => void handleToggleRule(rule)}
-                        >
-                          {rule.enabled ? 'Pause' : 'Enable'}
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => openEditRule(rule)}
-                        >
-                          Edit
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setDeleteTarget(rule)}
-                          aria-label={`Delete rule ${rule.name}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5 text-[#EF4444]" />
-                        </Button>
-                      </div>
-                    )}
+                    <ActionMenu items={menuItems} />
                   </div>
-                ))}
-              </div>
-            )}
-          </Card>
-        </div>
+                );
+              })}
+            </div>
+          )}
+        </Card>
       )}
 
       {tab === 'preferences' && (
-        <Card className="max-w-2xl">
+        <Card className="max-w-2xl overflow-hidden">
           <CardHeader
-            title="Your Notification Preferences"
-            description={`Control how you receive alerts for workspace ${workspace.name}`}
+            title="Notification preferences"
+            description={`Channel and category settings for ${workspace.name}.`}
           />
           {prefsLoading || !prefs ? (
             <SkeletonRows rows={4} cols={2} />
           ) : (
-            <form onSubmit={(e) => void handleSavePrefs(e)} className="p-5 space-y-5">
-              <div className="space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#71717A]">
-                  Delivery Channels
-                </h3>
-                <label className="flex items-start justify-between gap-4 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] p-3.5 cursor-pointer">
-                  <div>
-                    <p className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                      In-App Notification Center
-                    </p>
-                    <p className="text-xs text-[#71717A] mt-0.5">
-                      Show real-time alerts and unread counts in the Zenvoket dashboard
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={prefs.inAppEnabled}
-                    onChange={(e) => setPrefs({ ...prefs, inAppEnabled: e.target.checked })}
-                    className="accent-[#8B5CF6] mt-1"
-                  />
-                </label>
-
-                <label className="flex items-start justify-between gap-4 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] p-3.5 cursor-pointer">
-                  <div>
-                    <p className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                      Email Alerts
-                    </p>
-                    <p className="text-xs text-[#71717A] mt-0.5">
-                      Receive email notifications when critical delivery failures or recoveries happen
-                    </p>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={prefs.emailEnabled}
-                    onChange={(e) => setPrefs({ ...prefs, emailEnabled: e.target.checked })}
-                    className="accent-[#8B5CF6] mt-1"
-                  />
-                </label>
+            <form onSubmit={(e) => void handleSavePrefs(e)} className="px-5 py-2 space-y-2">
+              <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
+                <ToggleSwitch
+                  checked={prefs.inAppEnabled}
+                  onChange={(next) => setPrefs({ ...prefs, inAppEnabled: next })}
+                  label="In-app notifications"
+                  description="Show real-time alerts and unread counts in the dashboard."
+                />
+                <ToggleSwitch
+                  checked={prefs.emailEnabled}
+                  onChange={(next) => setPrefs({ ...prefs, emailEnabled: next })}
+                  label="Email alerts"
+                  description="Send email notices for critical failures and recoveries."
+                />
+                <ToggleSwitch
+                  checked={prefs.notifyOnRetryExhausted}
+                  onChange={(next) => setPrefs({ ...prefs, notifyOnRetryExhausted: next })}
+                  label="Retry exhaustion (DLQ)"
+                  description="Alert when a delivery exhausts retries or hits a permanent error."
+                />
+                <ToggleSwitch
+                  checked={prefs.notifyOnDeliveryFailed}
+                  onChange={(next) => setPrefs({ ...prefs, notifyOnDeliveryFailed: next })}
+                  label="Delivery failures"
+                  description="Alert on retryable delivery failures."
+                />
+                <ToggleSwitch
+                  checked={prefs.notifyOnEndpointFailing}
+                  onChange={(next) => setPrefs({ ...prefs, notifyOnEndpointFailing: next })}
+                  label="Endpoint failing"
+                  description="Alert when an endpoint crosses a failure threshold."
+                />
+                <ToggleSwitch
+                  checked={prefs.notifyOnEndpointRecovered}
+                  onChange={(next) => setPrefs({ ...prefs, notifyOnEndpointRecovered: next })}
+                  label="Endpoint recovery"
+                  description="Alert when a failing endpoint returns HTTP 2xx."
+                />
               </div>
 
-              <div className="space-y-3">
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-[#71717A]">
-                  Alert Categories
-                </h3>
-                {[
-                  {
-                    key: 'notifyOnRetryExhausted' as const,
-                    label: 'Retry Exhaustion & Dead Letter Queue',
-                    desc: 'Alert when a delivery exhausts all retry attempts or hits a permanent error',
-                  },
-                  {
-                    key: 'notifyOnDeliveryFailed' as const,
-                    label: 'Delivery Attempt Failures',
-                    desc: 'Alert on initial retryable delivery failures (respecting cooldown deduplication)',
-                  },
-                  {
-                    key: 'notifyOnEndpointFailing' as const,
-                    label: 'Endpoint Outage / Threshold Breached',
-                    desc: 'Alert when consecutive failure count or failure rate crosses rule thresholds',
-                  },
-                  {
-                    key: 'notifyOnEndpointRecovered' as const,
-                    label: 'Endpoint Recovery',
-                    desc: 'Alert when a previously failing endpoint returns a 2xx success',
-                  },
-                ].map((opt) => (
-                  <label
-                    key={opt.key}
-                    className="flex items-start justify-between gap-4 rounded-lg border border-[#E4E4E7] dark:border-[#27272A] p-3.5 cursor-pointer"
-                  >
-                    <div>
-                      <p className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                        {opt.label}
-                      </p>
-                      <p className="text-xs text-[#71717A] mt-0.5">{opt.desc}</p>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={prefs[opt.key]}
-                      onChange={(e) => setPrefs({ ...prefs, [opt.key]: e.target.checked })}
-                      className="accent-[#8B5CF6] mt-1"
-                    />
-                  </label>
-                ))}
-              </div>
-
-              <div className="flex justify-end">
+              <div className="pt-4 pb-3 border-t border-[#E4E4E7] dark:border-[#27272A] flex justify-end">
                 <Button type="submit" variant="primary" disabled={prefsSaving}>
-                  <Settings2 className="w-3.5 h-3.5" />
-                  {prefsSaving ? 'Saving...' : 'Save Preferences'}
+                  {prefsSaving ? 'Saving...' : 'Save preferences'}
                 </Button>
               </div>
             </form>
@@ -886,11 +663,158 @@ export function NotificationsCenterView({
         </Card>
       )}
 
+      {/* Alert Rule Modal */}
+      <Modal
+        open={ruleFormOpen}
+        title={editingRule ? 'Edit alert rule' : 'Create alert rule'}
+        description="Configure triggers, cooldown, and notification channels."
+        onClose={() => {
+          setRuleFormOpen(false);
+          setEditingRule(null);
+        }}
+      >
+        <form onSubmit={(e) => void handleSaveRule(e)} className="space-y-4">
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div>
+              <FieldLabel htmlFor="rule-name">Rule name</FieldLabel>
+              <input
+                id="rule-name"
+                type="text"
+                required
+                minLength={2}
+                value={ruleName}
+                onChange={(e) => setRuleName(e.target.value)}
+                placeholder="Billing endpoint outage"
+                className={inputBaseClass}
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="rule-type">Trigger</FieldLabel>
+              <select
+                id="rule-type"
+                value={ruleType}
+                disabled={Boolean(editingRule)}
+                onChange={(e) => setRuleType(e.target.value as AlertRuleType)}
+                className={inputBaseClass}
+              >
+                <option value="endpoint_failing">Endpoint failing threshold</option>
+                <option value="retry_exhausted">Retry exhausted (DLQ)</option>
+                <option value="delivery_failed">Delivery failure</option>
+                <option value="endpoint_recovered">Endpoint recovered</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <FieldLabel htmlFor="rule-ep">Endpoint scope</FieldLabel>
+            <select
+              id="rule-ep"
+              value={ruleEndpointId}
+              onChange={(e) => setRuleEndpointId(e.target.value)}
+              className={inputBaseClass}
+            >
+              <option value="">All workspace endpoints</option>
+              {endpoints.map((ep) => (
+                <option key={ep.id} value={ep.id}>
+                  {ep.url}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {ruleType === 'endpoint_failing' && (
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <FieldLabel htmlFor="rule-consec">Consecutive failures</FieldLabel>
+                <input
+                  id="rule-consec"
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={ruleFailuresThreshold}
+                  onChange={(e) => setRuleFailuresThreshold(e.target.value)}
+                  className={`${inputBaseClass} font-mono`}
+                />
+              </div>
+              <div>
+                <FieldLabel htmlFor="rule-rate">Failure rate % (optional)</FieldLabel>
+                <input
+                  id="rule-rate"
+                  type="number"
+                  min={1}
+                  max={100}
+                  placeholder="e.g. 50"
+                  value={ruleFailureRate}
+                  onChange={(e) => setRuleFailureRate(e.target.value)}
+                  className={`${inputBaseClass} font-mono`}
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div>
+              <FieldLabel htmlFor="rule-window">Window (minutes)</FieldLabel>
+              <input
+                id="rule-window"
+                type="number"
+                min={1}
+                max={1440}
+                value={ruleWindowMin}
+                onChange={(e) => setRuleWindowMin(e.target.value)}
+                className={`${inputBaseClass} font-mono`}
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="rule-cooldown">Cooldown (minutes)</FieldLabel>
+              <input
+                id="rule-cooldown"
+                type="number"
+                min={0}
+                max={1440}
+                value={ruleCooldownMin}
+                onChange={(e) => setRuleCooldownMin(e.target.value)}
+                className={`${inputBaseClass} font-mono`}
+              />
+            </div>
+          </div>
+
+          <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A] border-t border-[#E4E4E7] dark:border-[#27272A]">
+            <ToggleSwitch
+              checked={ruleInApp}
+              onChange={setRuleInApp}
+              label="In-app inbox"
+            />
+            <ToggleSwitch
+              checked={ruleEmail}
+              onChange={setRuleEmail}
+              label="Email"
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setRuleFormOpen(false);
+                setEditingRule(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" disabled={ruleSaving}>
+              {ruleSaving ? 'Saving...' : editingRule ? 'Save rule' : 'Create rule'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
       <ConfirmModal
         open={Boolean(deleteTarget)}
         title="Delete alert rule?"
-        description={`Delete "${deleteTarget?.name || ''}"? Historical notifications remain in your inbox.`}
-        confirmLabel="Delete Rule"
+        description={`Delete "${deleteTarget?.name || ''}"? Past notifications stay in your inbox.`}
+        confirmLabel="Delete rule"
         danger
         onConfirm={() => void handleDeleteRule()}
         onCancel={() => setDeleteTarget(null)}

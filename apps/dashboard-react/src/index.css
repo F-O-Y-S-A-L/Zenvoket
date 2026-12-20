@@ -12,24 +12,28 @@
     --hr-card: #FFFFFF;
     --hr-elevated: #F4F4F5;
     --hr-border: #E4E4E7;
+    --hr-border-subtle: #F4F4F5;
     --hr-text: #09090B;
     --hr-text-secondary: #52525B;
     --hr-text-muted: #71717A;
-    --hr-accent: #8B5CF6;
-    --hr-accent-hover: #7C3AED;
+    --hr-accent: #09090B;
+    --hr-accent-hover: #27272A;
+    --hr-ring: #52525B;
   }
 
   .dark {
     --hr-bg: #09090B;
-    --hr-sidebar: #101014;
-    --hr-card: #15151A;
-    --hr-elevated: #1C1C22;
+    --hr-sidebar: #0D0D10;
+    --hr-card: #111114;
+    --hr-elevated: #18181B;
     --hr-border: #27272A;
+    --hr-border-subtle: #1C1C20;
     --hr-text: #FAFAFA;
     --hr-text-secondary: #A1A1AA;
     --hr-text-muted: #71717A;
-    --hr-accent: #8B5CF6;
-    --hr-accent-hover: #7C3AED;
+    --hr-accent: #FAFAFA;
+    --hr-accent-hover: #E4E4E7;
+    --hr-ring: #A1A1AA;
   }
 
   html {
@@ -54,13 +58,17 @@
     letter-spacing: -0.02em;
   }
 
+  h1, h2 {
+    text-wrap: balance;
+  }
+
   code, pre, .font-mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
 
   *:focus-visible {
-    outline: 2px solid #8B5CF6;
+    outline: 2px solid var(--hr-ring);
     outline-offset: 2px;
   }
 }
@@ -69,7 +77,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Subtle custom scrollbars matching dark charcoal surfaces */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -80,12 +87,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(113, 113, 122, 0.35);
+  background: rgba(113, 113, 122, 0.3);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(113, 113, 122, 0.55);
+  background: rgba(113, 113, 122, 0.5);
 }
 
 @media (prefers-reduced-motion: reduce) {

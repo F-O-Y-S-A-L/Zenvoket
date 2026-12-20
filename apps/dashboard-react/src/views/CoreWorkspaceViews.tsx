@@ -1,20 +1,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
-  AlertTriangle,
-  ArrowRight,
-  BookOpen,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Circle,
   Key,
-  Plus,
   RefreshCw,
   Send,
-  Shield,
   Trash2,
-  UserPlus,
   Webhook,
 } from 'lucide-react';
 import { apiRequest, getApiBaseUrl } from '../api';
@@ -27,12 +21,16 @@ import {
   EmptyState,
   EventVolumeChart,
   FieldLabel,
+  formatFullTimestamp,
+  formatRelativeTime,
   inputBaseClass,
+  Modal,
   PageHeader,
   SegmentedControl,
   SkeletonRows,
   StatusText,
   ThroughputChart,
+  truncateId,
 } from '../components/UiPrimitives';
 import type {
   AccountDeletionPreflight,
@@ -41,12 +39,51 @@ import type {
   DeliveryItem,
   EndpointItem,
   EventItem,
-  HealthReadyInfo,
   RouteId,
   User,
   Workspace,
   WorkspaceRole,
 } from '../types';
+
+function parseUserAgent(ua: string | undefined | null): string {
+  if (!ua) return 'Unknown device';
+  const browser = ua.includes('Edg/')
+    ? 'Edge'
+    : ua.includes('Chrome/') && !ua.includes('Chromium')
+      ? 'Chrome'
+      : ua.includes('Firefox/')
+        ? 'Firefox'
+        : ua.includes('Safari/') && !ua.includes('Chrome/')
+          ? 'Safari'
+          : ua.includes('curl/')
+            ? 'cURL'
+            : 'Browser';
+  const os = ua.includes('Mac OS X') || ua.includes('Macintosh')
+    ? 'macOS'
+    : ua.includes('Windows')
+      ? 'Windows'
+      : ua.includes('Android')
+        ? 'Android'
+        : ua.includes('iPhone') || ua.includes('iPad')
+          ? 'iOS'
+          : ua.includes('Linux')
+            ? 'Linux'
+            : '';
+  return os ? `${browser} · ${os}` : browser;
+}
+
+function getPasswordStrength(pw: string): { score: number; label: string; color: string } {
+  let score = 0;
+  if (pw.length >= 8) score += 1;
+  if (/[a-z]/.test(pw) && /[A-Z]/.test(pw)) score += 1;
+  if (/\d/.test(pw)) score += 1;
+  if (/[^A-Za-z0-9]/.test(pw) || pw.length >= 12) score += 1;
+  if (!pw) return { score: 0, label: '', color: 'bg-[#E4E4E7] dark:bg-[#27272A]' };
+  if (score <= 1) return { score: 1, label: 'Weak', color: 'bg-[#DC2626]' };
+  if (score === 2) return { score: 2, label: 'Fair', color: 'bg-[#D97706]' };
+  if (score === 3) return { score: 3, label: 'Good', color: 'bg-[#09090B] dark:bg-[#FAFAFA]' };
+  return { score: 4, label: 'Strong', color: 'bg-[#16A34A] dark:bg-[#22C55E]' };
+}
 
 export function DashboardOverviewView({
   workspace,
@@ -69,40 +106,38 @@ export function DashboardOverviewView({
   const [recentDeliveries, setRecentDeliveries] = useState<DeliveryItem[]>([]);
   const [endpoints, setEndpoints] = useState<EndpointItem[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
-  const [health, setHealth] = useState<HealthReadyInfo | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [checklistHidden, setChecklistHidden] = useState<boolean>(() => {
+  const [checklistOverride, setChecklistOverride] = useState<'expanded' | 'collapsed' | null>(() => {
     try {
-      return (
-        localStorage.getItem(`zenvoket.setupChecklistHidden.${workspace.id}`) === '1' ||
-        localStorage.getItem(`zenvoket.setupChecklistHidden.${workspace.id}`) === '1'
-      );
+      const saved =
+        localStorage.getItem(`zenvoket.setupChecklist.${workspace.id}`) ||
+        (localStorage.getItem(`zenvoket.setupChecklistHidden.${workspace.id}`) === '1'
+          ? 'collapsed'
+          : null);
+      return saved === 'expanded' || saved === 'collapsed' ? saved : null;
     } catch {
-      return false;
+      return null;
     }
   });
 
   useEffect(() => {
     try {
-      setChecklistHidden(
-        localStorage.getItem(`zenvoket.setupChecklistHidden.${workspace.id}`) === '1' ||
-          localStorage.getItem(`zenvoket.setupChecklistHidden.${workspace.id}`) === '1'
-      );
+      const saved =
+        localStorage.getItem(`zenvoket.setupChecklist.${workspace.id}`) ||
+        (localStorage.getItem(`zenvoket.setupChecklistHidden.${workspace.id}`) === '1'
+          ? 'collapsed'
+          : null);
+      setChecklistOverride(saved === 'expanded' || saved === 'collapsed' ? saved : null);
     } catch {
-      setChecklistHidden(false);
+      setChecklistOverride(null);
     }
   }, [workspace.id]);
 
-  const toggleChecklistVisibility = (hidden: boolean) => {
-    setChecklistHidden(hidden);
+  const setChecklistState = (state: 'expanded' | 'collapsed') => {
+    setChecklistOverride(state);
     try {
-      if (hidden) {
-        localStorage.setItem(`zenvoket.setupChecklistHidden.${workspace.id}`, '1');
-      } else {
-        localStorage.removeItem(`zenvoket.setupChecklistHidden.${workspace.id}`);
-        localStorage.removeItem(`zenvoket.setupChecklistHidden.${workspace.id}`);
-      }
+      localStorage.setItem(`zenvoket.setupChecklist.${workspace.id}`, state);
     } catch {
       // ignore storage errors
     }
@@ -114,18 +149,16 @@ export function DashboardOverviewView({
     try {
       const hours = range === '24h' ? 24 : range === '7d' ? 24 * 7 : 24 * 30;
       const from = new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
-      const [a, ev, del, h, epRes, keyRes] = await Promise.all([
+      const [a, ev, del, epRes, keyRes] = await Promise.all([
         apiRequest<AnalyticsData>(`/analytics/overview?from=${encodeURIComponent(from)}`),
         apiRequest<{ items: EventItem[] }>('/events?limit=6'),
         apiRequest<{ items: DeliveryItem[] }>('/deliveries?limit=6'),
-        apiRequest<HealthReadyInfo>('/health/ready'),
         apiRequest<{ items: EndpointItem[] }>('/endpoints'),
         apiRequest<{ items: ApiKeyItem[] }>('/api-keys').catch(() => ({ items: [] as ApiKeyItem[] })),
       ]);
       setAnalytics(a);
       setRecentEvents(ev.items);
       setRecentDeliveries(del.items);
-      setHealth(h);
       setEndpoints(epRes.items);
       setApiKeys(keyRes.items);
     } catch (err) {
@@ -163,79 +196,79 @@ export function DashboardOverviewView({
   }> = [
     {
       id: 'endpoint',
-      title: 'Create a webhook destination',
+      title: 'Add a webhook endpoint',
       detail: hasAnyEndpoint
-        ? `${activeEndpointsCount} active of ${endpoints.length} configured endpoint(s)`
-        : 'Choose Production HTTPS, Local Agent CLI, or the Built-in Test Receiver.',
+        ? `${activeEndpointsCount} active of ${endpoints.length}`
+        : 'HTTPS URL, Local Agent, or Test Receiver.',
       done: hasAnyEndpoint,
-      ctaLabel: hasAnyEndpoint ? 'Manage Endpoints' : 'Create Endpoint',
+      ctaLabel: hasAnyEndpoint ? 'Manage' : 'Create',
       route: hasAnyEndpoint ? 'endpoints' : 'endpoint-create',
     },
     {
       id: 'apikey',
-      title: 'Generate a scoped API key',
+      title: 'Create an API key',
       detail: hasActiveApiKey
-        ? `${activeApiKeysCount} active workspace key(s) ready for POST /api/v1/events`
-        : 'Issue an hr_live_... key with events:write scope to send events from your backend.',
+        ? `${activeApiKeysCount} active key${activeApiKeysCount === 1 ? '' : 's'}`
+        : 'Authenticate POST /api/v1/events requests.',
       done: hasActiveApiKey,
-      ctaLabel: hasActiveApiKey ? 'View Keys' : 'Create API Key',
+      ctaLabel: hasActiveApiKey ? 'View' : 'Create',
       route: 'api-keys',
     },
     {
       id: 'event',
-      title: 'Ingest your first webhook event',
+      title: 'Send your first event',
       detail: hasIngestedEvent
-        ? `${(ov?.totalEvents ?? recentEvents.length).toLocaleString()} event(s) recorded in this workspace`
-        : 'POST an event like order.created to Zenvoket or use the Live Event Composer.',
+        ? `${(ov?.totalEvents ?? recentEvents.length).toLocaleString()} ingested`
+        : 'Emit an event like order.created.',
       done: hasIngestedEvent,
-      ctaLabel: hasIngestedEvent ? 'Open Live Explorer' : 'Compose Test Event',
+      ctaLabel: hasIngestedEvent ? 'Explorer' : 'Send',
       route: 'events',
     },
     {
       id: 'delivery',
-      title: 'Confirm an HTTP 2xx delivery',
+      title: 'Confirm a 2xx delivery',
       detail: hasSuccessfulDelivery
-        ? `${(ov?.succeededDeliveries ?? 1).toLocaleString()} delivery succeeded with HMAC-SHA256 signing`
-        : 'Inspect outbound delivery attempts, response previews, and retry schedules.',
+        ? `${(ov?.succeededDeliveries ?? 1).toLocaleString()} delivered`
+        : 'Inspect outbound delivery attempts.',
       done: hasSuccessfulDelivery,
-      ctaLabel: 'Inspect Deliveries',
+      ctaLabel: 'Deliveries',
       route: 'deliveries',
     },
     {
       id: 'verify',
-      title: 'Verify HMAC signatures in your app',
+      title: 'Verify HMAC signatures',
       detail: hasVerifiedDelivery && hasTestReceiver
-        ? 'Inspect live HMAC verification in Test Receiver or wire @zenvoket/sdk-node in production.'
-        : 'Use constructEvent() from @zenvoket/sdk-node to verify X-Zenvoket-Signature headers.',
+        ? 'Live signature verification ready.'
+        : 'Verify X-Zenvoket-Signature headers.',
       done: hasVerifiedDelivery,
-      ctaLabel: hasTestReceiver ? 'Open Test Receiver' : 'SDK & Verification Docs',
+      ctaLabel: hasTestReceiver ? 'Inspector' : 'Docs',
       route: hasTestReceiver ? 'test-receiver' : 'docs',
     },
   ];
   const completedStepsCount = setupSteps.filter((s) => s.done).length;
+  const allStepsComplete = completedStepsCount === setupSteps.length;
   const setupProgressPct = Math.round((completedStepsCount / setupSteps.length) * 100);
+  const checklistExpanded =
+    checklistOverride === 'expanded' ||
+    (checklistOverride === null && !loading && !allStepsComplete);
 
   return (
     <div className="space-y-6">
       {loadError && (
-        <div className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#EF4444] flex items-center justify-between gap-3">
-          <span>Unable to refresh overview metrics: {loadError}</span>
+        <div
+          role="alert"
+          className="rounded-lg border border-[#DC2626]/30 bg-[#DC2626]/5 px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#F87171] flex items-center justify-between gap-3"
+        >
+          <span>Unable to refresh metrics: {loadError}</span>
           <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
             Retry
           </Button>
         </div>
       )}
+
       <PageHeader
         title={firstName ? `Welcome back, ${firstName}` : workspace.name}
-        description={
-          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="font-medium text-[#09090B] dark:text-[#FAFAFA]">{workspace.name}</span>
-            <span aria-hidden="true">·</span>
-            <span>Role: {workspace.role}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono text-xs">{workspace.slug}</span>
-          </span>
-        }
+        description={`${workspace.name} · ${workspace.role}`}
         actions={
           <>
             <SegmentedControl
@@ -247,18 +280,14 @@ export function DashboardOverviewView({
                 { value: '30d', label: '30d' },
               ]}
             />
-            <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
-            </Button>
             <Button
               type="button"
-              variant="secondary"
+              variant="ghost"
               size="sm"
-              onClick={() => onNavigate('endpoint-create')}
+              aria-label="Refresh overview"
+              onClick={() => void load()}
             >
-              <Plus className="w-3.5 h-3.5" />
-              New Endpoint
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             </Button>
             <Button
               type="button"
@@ -273,176 +302,137 @@ export function DashboardOverviewView({
         }
       />
 
-      {/* Workspace Setup Checklist (computed from live workspace resources) */}
-      {checklistHidden ? (
-        <div className="flex items-center justify-between rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#141417] px-4 py-2.5 text-xs">
-          <span className="text-[#52525B] dark:text-[#A1A1AA]">
-            Workspace Setup Guide ·{' '}
-            <span className="font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-              {completedStepsCount}/{setupSteps.length}
-            </span>{' '}
-            steps complete
-          </span>
-          <button
-            type="button"
-            onClick={() => toggleChecklistVisibility(false)}
-            className="inline-flex items-center gap-1 font-medium text-[#8B5CF6] hover:underline cursor-pointer"
-          >
-            <ChevronDown className="w-3.5 h-3.5" />
-            Show Setup Guide
-          </button>
-        </div>
-      ) : (
-        <Card className="p-5">
-          <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
-            <div>
-              <div className="flex items-center gap-2">
+      {/* Setup Checklist (auto-collapses once completed) */}
+      {!loading && (
+        !checklistExpanded ? (
+          <div className="flex items-center justify-between rounded-xl border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#111114] px-4 py-2.5 text-xs">
+            <span className="text-[#52525B] dark:text-[#A1A1AA]">
+              Setup guide ·{' '}
+              <span className="font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
+                {completedStepsCount}/{setupSteps.length}
+              </span>{' '}
+              complete
+            </span>
+            <button
+              type="button"
+              onClick={() => setChecklistState('expanded')}
+              className="inline-flex items-center gap-1 font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline cursor-pointer"
+            >
+              <ChevronDown className="w-3.5 h-3.5" />
+              Show
+            </button>
+          </div>
+        ) : (
+          <Card className="p-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+              <div className="flex items-center gap-2.5">
                 <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                  Workspace Integration Checklist
+                  Getting started
                 </h2>
-                <span className="text-xs font-mono tabular-nums text-[#8B5CF6]">
-                  {completedStepsCount}/{setupSteps.length} complete ({setupProgressPct}%)
+                <span className="text-xs font-mono tabular-nums text-[#71717A]">
+                  {completedStepsCount}/{setupSteps.length}
                 </span>
               </div>
-              <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-                Progress updates automatically from live endpoints, API keys, events, and deliveries in this workspace.
-              </p>
-            </div>
-            <div className="flex items-center gap-2">
-              <Button type="button" variant="secondary" size="sm" onClick={() => onNavigate('docs')}>
-                <BookOpen className="w-3.5 h-3.5" />
-                Quickstart &amp; SDK
-              </Button>
-              <button
-                type="button"
-                onClick={() => toggleChecklistVisibility(true)}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
-              >
-                <ChevronUp className="w-3.5 h-3.5" />
-                Collapse
-              </button>
-            </div>
-          </div>
-
-          <div className="h-1.5 w-full rounded-sm bg-[#E4E4E7] dark:bg-[#27272A] overflow-hidden mb-4">
-            <div
-              className="h-full bg-[#8B5CF6] transition-all duration-300"
-              style={{ width: `${setupProgressPct}%` }}
-            />
-          </div>
-
-          <div className="grid sm:grid-cols-2 xl:grid-cols-5 gap-3">
-            {setupSteps.map((step, idx) => (
-              <div
-                key={step.id}
-                className={`rounded-lg border p-3.5 flex flex-col justify-between gap-3 ${
-                  step.done
-                    ? 'border-[#10B981]/35 bg-[#10B981]/5'
-                    : 'border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#09090B]'
-                }`}
-              >
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-mono tabular-nums text-[#71717A]">
-                      Step {idx + 1}
-                    </span>
-                    {step.done ? (
-                      <CheckCircle2 className="w-4 h-4 text-[#10B981] shrink-0" />
-                    ) : (
-                      <Circle className="w-4 h-4 text-[#A1A1AA] shrink-0" />
-                    )}
-                  </div>
-                  <p className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                    {step.title}
-                  </p>
-                  <p className="text-[11px] leading-relaxed text-[#52525B] dark:text-[#A1A1AA]">
-                    {step.detail}
-                  </p>
-                </div>
+              <div className="flex items-center gap-3">
                 <button
                   type="button"
-                  onClick={() => onNavigate(step.route)}
-                  className="text-left text-xs font-medium text-[#8B5CF6] hover:underline cursor-pointer"
+                  onClick={() => onNavigate('docs')}
+                  className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
                 >
-                  {step.ctaLabel} →
+                  Docs
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setChecklistState('collapsed')}
+                  className="inline-flex items-center gap-1 text-xs text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
+                >
+                  <ChevronUp className="w-3.5 h-3.5" />
+                  Hide
                 </button>
               </div>
-            ))}
-          </div>
+            </div>
 
-          <div className="mt-4 pt-4 border-t border-[#E4E4E7] dark:border-[#27272A] grid md:grid-cols-2 gap-3 text-xs">
-            <div className="rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#09090B] px-3.5 py-2.5 flex items-start gap-2.5">
-              <Send className="w-3.5 h-3.5 text-[#8B5CF6] shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <p className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                  1. Event Ingestion (<code className="font-mono">POST /api/v1/events</code>)
-                </p>
-                <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-                  Your backend sends business events (like <code className="font-mono">order.created</code>) authenticated with a workspace <code className="font-mono">hr_live_...</code> API key.
-                </p>
-              </div>
+            <div className="h-1 w-full rounded-full bg-[#E4E4E7] dark:bg-[#27272A] overflow-hidden mb-4">
+              <div
+                className="h-full bg-[#09090B] dark:bg-[#FAFAFA] transition-all duration-300"
+                style={{ width: `${setupProgressPct}%` }}
+              />
             </div>
-            <div className="rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#09090B] px-3.5 py-2.5 flex items-start gap-2.5">
-              <ArrowRight className="w-3.5 h-3.5 text-[#10B981] shrink-0 mt-0.5" />
-              <div className="min-w-0">
-                <p className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                  2. Outbound Webhook Delivery (Signed HTTPS POST)
-                </p>
-                <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-                  Zenvoket dispatches signed payloads to matching enabled endpoints with retries, circuit breakers, and Dead Letter Queue replay.
-                </p>
-              </div>
+
+            <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A] sm:divide-y-0 sm:grid sm:grid-cols-2 xl:grid-cols-5 sm:gap-x-6 sm:gap-y-4">
+              {setupSteps.map((step) => (
+                <div key={step.id} className="py-3 sm:py-0 flex items-start gap-2.5">
+                  {step.done ? (
+                    <CheckCircle2 className="w-4 h-4 text-[#16A34A] dark:text-[#22C55E] shrink-0 mt-0.5" />
+                  ) : (
+                    <Circle className="w-4 h-4 text-[#A1A1AA] dark:text-[#52525B] shrink-0 mt-0.5" />
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={`text-xs font-medium ${
+                        step.done
+                          ? 'text-[#71717A] line-through decoration-[#A1A1AA]'
+                          : 'text-[#09090B] dark:text-[#FAFAFA]'
+                      }`}
+                    >
+                      {step.title}
+                    </p>
+                    <p className="text-[11px] text-[#71717A] mt-0.5 leading-relaxed">{step.detail}</p>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate(step.route)}
+                      className="mt-1 text-[11px] font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline cursor-pointer"
+                    >
+                      {step.ctaLabel} →
+                    </button>
+                  </div>
+                </div>
+              ))}
             </div>
-          </div>
-        </Card>
+          </Card>
+        )
       )}
 
-      {/* 6 Metric Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
+      {/* 4 Primary KPI Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           {
-            label: `Total Events (${range})`,
+            label: `Events (${range})`,
             value: ov ? ov.totalEvents.toLocaleString() : '—',
-            sub: `${ov?.pendingDeliveries ?? 0} queued/active`,
+            sub: `${ov?.totalDeliveries.toLocaleString() ?? 0} deliveries`,
             tone: 'text-[#09090B] dark:text-[#FAFAFA]',
           },
           {
-            label: 'Total Deliveries',
-            value: ov ? ov.totalDeliveries.toLocaleString() : '—',
-            sub: `${ov?.totalAttempts ?? 0} attempts`,
-            tone: 'text-[#09090B] dark:text-[#FAFAFA]',
+            label: 'Success rate',
+            value: ov ? `${ov.successRatePercent}%` : '—',
+            sub: `${ov?.succeededDeliveries.toLocaleString() ?? 0} delivered`,
+            tone:
+              ov && ov.totalDeliveries > 0 && ov.successRatePercent < 95
+                ? 'text-[#D97706] dark:text-[#FBBF24]'
+                : 'text-[#09090B] dark:text-[#FAFAFA]',
           },
           {
-            label: 'Successful',
-            value: ov ? ov.succeededDeliveries.toLocaleString() : '—',
-            sub: 'HTTP 2xx delivered',
-            tone: 'text-[#059669] dark:text-[#10B981]',
+            label: 'Avg latency',
+            value: ov ? `${ov.avgLatencyMs} ms` : '—',
+            sub: `P95 ${ov?.p95LatencyMs ?? 0} ms`,
+            tone: 'text-[#09090B] dark:text-[#FAFAFA]',
           },
           {
             label: 'Failed / DLQ',
             value: ov ? ov.failedDeliveries.toLocaleString() : '—',
             sub: `${ov?.dlqDeliveries ?? 0} in DLQ`,
-            tone: (ov?.failedDeliveries ?? 0) > 0 ? 'text-[#DC2626] dark:text-[#EF4444]' : 'text-[#09090B] dark:text-[#FAFAFA]',
-          },
-          {
-            label: 'Success Rate',
-            value: ov ? `${ov.successRatePercent}%` : '—',
-            sub: `${ov?.retryCount ?? 0} retries`,
-            tone: 'text-[#09090B] dark:text-[#FAFAFA]',
-          },
-          {
-            label: 'Avg Latency',
-            value: ov ? `${ov.avgLatencyMs} ms` : '—',
-            sub: `P95 ${ov?.p95LatencyMs ?? 0} ms`,
-            tone: 'text-[#09090B] dark:text-[#FAFAFA]',
+            tone:
+              (ov?.failedDeliveries ?? 0) > 0
+                ? 'text-[#DC2626] dark:text-[#F87171]'
+                : 'text-[#09090B] dark:text-[#FAFAFA]',
           },
         ].map((kpi) => (
-          <Card key={kpi.label} className="p-4">
-            <p className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA] truncate">{kpi.label}</p>
+          <Card key={kpi.label} className="p-5">
+            <p className="text-xs font-medium text-[#71717A] dark:text-[#A1A1AA]">{kpi.label}</p>
             <p className={`mt-2 text-2xl font-semibold font-mono tabular-nums tracking-tight ${kpi.tone}`}>
-              {loading ? '...' : kpi.value}
+              {loading ? '—' : kpi.value}
             </p>
-            <p className="mt-1 text-[11px] font-mono tabular-nums text-[#71717A] truncate">{kpi.sub}</p>
+            <p className="mt-1 text-xs font-mono tabular-nums text-[#71717A]">{kpi.sub}</p>
           </Card>
         ))}
       </div>
@@ -450,59 +440,48 @@ export function DashboardOverviewView({
       {/* Charts Row */}
       <div className="grid lg:grid-cols-2 gap-6">
         <Card className="p-5">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                Event Volume ({range})
-              </h2>
-              <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-                Ingested events bucketed over time
-              </p>
-            </div>
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+              Event volume
+            </h2>
             <button
               type="button"
               onClick={() => onNavigate('events')}
-              className="text-xs font-medium text-[#8B5CF6] hover:underline whitespace-nowrap cursor-pointer"
+              className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
             >
-              Events Explorer
+              View events
             </button>
           </div>
           <EventVolumeChart series={analytics?.series || []} />
         </Card>
 
         <Card className="p-5">
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                Delivery Outcomes ({range})
-              </h2>
-              <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-                Succeeded, retrying, and failed/DLQ deliveries
-              </p>
-            </div>
+          <div className="flex items-center justify-between mb-3">
+            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+              Delivery outcomes
+            </h2>
             <button
               type="button"
               onClick={() => onNavigate('analytics')}
-              className="text-xs font-medium text-[#8B5CF6] hover:underline whitespace-nowrap cursor-pointer"
+              className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
             >
-              Full Analytics
+              Full analytics
             </button>
           </div>
           <ThroughputChart series={analytics?.series || []} />
         </Card>
       </div>
 
-      {/* Recent Activity: Events & Deliveries */}
+      {/* Recent Activity */}
       <div className="grid lg:grid-cols-2 gap-6">
         <Card className="overflow-hidden">
           <CardHeader
-            title="Recent Events"
-            description="Latest ingested webhook events"
+            title="Recent events"
             actions={
               <button
                 type="button"
                 onClick={() => onNavigate('events')}
-                className="text-xs font-medium text-[#8B5CF6] hover:underline cursor-pointer"
+                className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
               >
                 View all
               </button>
@@ -513,8 +492,8 @@ export function DashboardOverviewView({
           ) : recentEvents.length === 0 ? (
             <EmptyState
               icon={Send}
-              title="No events ingested yet"
-              description="Ingest an event via POST /api/v1/events or compose one manually."
+              title="No events yet"
+              description="Send an event via POST /api/v1/events or the event composer."
               actionLabel="Go to Events"
               onAction={() => onNavigate('events')}
             />
@@ -525,14 +504,17 @@ export function DashboardOverviewView({
                   key={ev.id}
                   type="button"
                   onClick={() => onSelectEvent(ev.id)}
-                  className="w-full text-left px-5 py-3 hover:bg-[#F4F4F5]/70 dark:hover:bg-[#1C1C22]/60 flex items-center justify-between gap-3 transition-colors duration-150 cursor-pointer"
+                  className="w-full text-left px-5 py-3 hover:bg-[#F4F4F5]/70 dark:hover:bg-[#18181B] flex items-center justify-between gap-3 transition-colors cursor-pointer"
                 >
                   <div className="min-w-0">
                     <p className="text-sm font-medium font-mono text-[#09090B] dark:text-[#FAFAFA] truncate">
                       {ev.type}
                     </p>
-                    <p className="text-xs font-mono text-[#71717A] mt-0.5 truncate">
-                      {ev.id} · {new Date(ev.createdAt).toLocaleString()}
+                    <p
+                      className="text-xs font-mono text-[#71717A] mt-0.5 truncate"
+                      title={formatFullTimestamp(ev.createdAt)}
+                    >
+                      {truncateId(ev.id)} · {formatRelativeTime(ev.createdAt)}
                     </p>
                   </div>
                   <StatusText status={ev.status} />
@@ -544,13 +526,12 @@ export function DashboardOverviewView({
 
         <Card className="overflow-hidden">
           <CardHeader
-            title="Recent Deliveries"
-            description="Latest outbound webhook attempts"
+            title="Recent deliveries"
             actions={
               <button
                 type="button"
                 onClick={() => onNavigate('deliveries')}
-                className="text-xs font-medium text-[#8B5CF6] hover:underline cursor-pointer"
+                className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
               >
                 View all
               </button>
@@ -561,9 +542,9 @@ export function DashboardOverviewView({
           ) : recentDeliveries.length === 0 ? (
             <EmptyState
               icon={Activity}
-              title="No deliveries scheduled yet"
-              description="Create a webhook endpoint or built-in test receiver, then emit an event."
-              actionLabel="Create Endpoint"
+              title="No deliveries yet"
+              description="Add an endpoint, then send an event to trigger outbound delivery."
+              actionLabel="Add endpoint"
               onAction={() => onNavigate('endpoint-create')}
             />
           ) : (
@@ -573,14 +554,14 @@ export function DashboardOverviewView({
                   key={del.id}
                   type="button"
                   onClick={() => onSelectDelivery(del.id)}
-                  className="w-full text-left px-5 py-3 hover:bg-[#F4F4F5]/70 dark:hover:bg-[#1C1C22]/60 flex items-center justify-between gap-3 transition-colors duration-150 cursor-pointer"
+                  className="w-full text-left px-5 py-3 hover:bg-[#F4F4F5]/70 dark:hover:bg-[#18181B] flex items-center justify-between gap-3 transition-colors cursor-pointer"
                 >
                   <div className="min-w-0">
                     <p className="text-sm font-medium font-mono text-[#09090B] dark:text-[#FAFAFA] truncate">
                       {del.eventType}
                     </p>
                     <p className="text-xs font-mono text-[#71717A] mt-0.5 truncate">
-                      {del.id} · Attempts {del.attemptCount}/{del.maxAttempts}
+                      {truncateId(del.id)} · {del.attemptCount}/{del.maxAttempts} attempts
                       {del.lastHttpStatus ? ` · HTTP ${del.lastHttpStatus}` : ''}
                     </p>
                   </div>
@@ -592,119 +573,65 @@ export function DashboardOverviewView({
         </Card>
       </div>
 
-      {/* Endpoint Health & Runtime Pipeline */}
-      <div className="grid lg:grid-cols-3 gap-6">
-        <Card className="lg:col-span-2 overflow-hidden">
-          <CardHeader
-            title="Endpoint Health"
-            description="Delivery success rate and average latency by destination"
-            actions={
-              <button
-                type="button"
-                onClick={() => onNavigate('endpoints')}
-                className="text-xs font-medium text-[#8B5CF6] hover:underline cursor-pointer"
-              >
-                Manage Endpoints
-              </button>
-            }
+      {/* Endpoint Health */}
+      <Card className="overflow-hidden">
+        <CardHeader
+          title="Endpoint health"
+          actions={
+            <button
+              type="button"
+              onClick={() => onNavigate('endpoints')}
+              className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
+            >
+              Manage endpoints
+            </button>
+          }
+        />
+        {loading ? (
+          <SkeletonRows rows={3} cols={4} />
+        ) : !analytics?.endpointHealth.length ? (
+          <EmptyState
+            icon={Webhook}
+            title="No endpoint telemetry yet"
+            description="Success rates and latency appear after deliveries run."
           />
-          {loading ? (
-            <SkeletonRows rows={3} cols={4} />
-          ) : !analytics?.endpointHealth.length ? (
-            <EmptyState
-              icon={Webhook}
-              title="No endpoint telemetry yet"
-              description="Endpoint latency and circuit breaker status appear after deliveries execute."
-            />
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="text-xs text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
-                  <tr>
-                    <th className="py-2.5 px-5 font-medium">Destination</th>
-                    <th className="py-2.5 px-4 font-medium">Circuit</th>
-                    <th className="py-2.5 px-4 font-medium text-right">Success</th>
-                    <th className="py-2.5 px-5 font-medium text-right">Avg Latency</th>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead className="text-xs text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
+                <tr>
+                  <th className="py-2.5 px-5 font-medium">Destination</th>
+                  <th className="py-2.5 px-4 font-medium">Circuit</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Success</th>
+                  <th className="py-2.5 px-5 font-medium text-right">Avg latency</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
+                {analytics.endpointHealth.slice(0, 6).map((ep) => (
+                  <tr
+                    key={ep.endpointId}
+                    onClick={() => onSelectEndpoint?.(ep.endpointId)}
+                    className="hover:bg-[#F4F4F5]/70 dark:hover:bg-[#18181B] cursor-pointer transition-colors"
+                  >
+                    <td className="py-3 px-5 font-mono text-xs text-[#09090B] dark:text-[#FAFAFA] max-w-md truncate">
+                      {ep.url}
+                    </td>
+                    <td className="py-3 px-4">
+                      <StatusText status={ep.circuitState} />
+                    </td>
+                    <td className="py-3 px-4 font-mono text-xs tabular-nums text-right text-[#09090B] dark:text-[#FAFAFA]">
+                      {ep.successRatePercent}% ({ep.succeeded}/{ep.total})
+                    </td>
+                    <td className="py-3 px-5 font-mono text-xs tabular-nums text-right text-[#71717A]">
+                      {ep.avgLatencyMs} ms
+                    </td>
                   </tr>
-                </thead>
-                <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
-                  {analytics.endpointHealth.slice(0, 5).map((ep) => (
-                    <tr
-                      key={ep.endpointId}
-                      onClick={() => onSelectEndpoint?.(ep.endpointId)}
-                      className="hover:bg-[#F4F4F5]/70 dark:hover:bg-[#1C1C22]/60 cursor-pointer transition-colors"
-                    >
-                      <td className="py-3 px-5 font-mono text-xs text-[#09090B] dark:text-[#FAFAFA] max-w-xs truncate">
-                        {ep.url}
-                      </td>
-                      <td className="py-3 px-4">
-                        <StatusText status={ep.circuitState} />
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs tabular-nums text-right text-[#09090B] dark:text-[#FAFAFA]">
-                        {ep.successRatePercent}% ({ep.succeeded}/{ep.total})
-                      </td>
-                      <td className="py-3 px-5 font-mono text-xs tabular-nums text-right text-[#71717A]">
-                        {ep.avgLatencyMs} ms
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </Card>
-
-        <Card className="p-5 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                Queue & Pipeline Status
-              </h2>
-              {health && <StatusText status={health.status} />}
-            </div>
-            <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-              Live outbox & worker execution telemetry
-            </p>
-            {health ? (
-              <dl className="mt-4 space-y-2.5 text-xs">
-                <div className="flex items-center justify-between py-1.5 border-b border-[#E4E4E7] dark:border-[#27272A]">
-                  <dt className="text-[#71717A]">Storage Mode</dt>
-                  <dd className="font-mono text-[#09090B] dark:text-[#FAFAFA]">{health.database.mode}</dd>
-                </div>
-                <div className="flex items-center justify-between py-1.5 border-b border-[#E4E4E7] dark:border-[#27272A]">
-                  <dt className="text-[#71717A]">Queue Engine</dt>
-                  <dd className="font-mono text-[#09090B] dark:text-[#FAFAFA]">{health.queue.mode}</dd>
-                </div>
-                <div className="flex items-center justify-between py-1.5 border-b border-[#E4E4E7] dark:border-[#27272A]">
-                  <dt className="text-[#71717A]">Outbox Pending</dt>
-                  <dd className="font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-                    {health.queue.outboxBacklog.pending}
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between py-1.5 border-b border-[#E4E4E7] dark:border-[#27272A]">
-                  <dt className="text-[#71717A]">Stuck Claims</dt>
-                  <dd className="font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-                    {health.queue.outboxBacklog.stuck}
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between py-1.5">
-                  <dt className="text-[#71717A]">In-Flight Workers</dt>
-                  <dd className="font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-                    {health.queue.inFlight}
-                  </dd>
-                </div>
-              </dl>
-            ) : (
-              <p className="mt-4 text-xs text-[#71717A]">Checking readiness...</p>
-            )}
+                ))}
+              </tbody>
+            </table>
           </div>
-          <p className="mt-4 pt-3 border-t border-[#E4E4E7] dark:border-[#27272A] text-[11px] font-mono text-[#71717A]">
-            {health?.database.replicaSetTransactions
-              ? 'Atomic outbox transactions active'
-              : 'Transactions inactive'}
-          </p>
-        </Card>
-      </div>
+        )}
+      </Card>
     </div>
   );
 }
@@ -712,21 +639,30 @@ export function DashboardOverviewView({
 export function SettingsTabsBar({
   activeRoute,
   onNavigate,
+  scope,
 }: {
   activeRoute: RouteId;
   onNavigate?: (route: RouteId) => void;
+  scope?: 'workspace' | 'account';
 }) {
   if (!onNavigate) return null;
-  const tabs: Array<{ id: RouteId; label: string }> = [
-    { id: 'workspace-settings', label: 'Workspace' },
-    { id: 'workspace-members', label: 'Members & Roles' },
-    { id: 'api-keys', label: 'API Keys' },
-    { id: 'profile', label: 'Profile' },
-    { id: 'security', label: 'Security & Sessions' },
-  ];
+  const resolvedScope =
+    scope ??
+    (activeRoute === 'profile' || activeRoute === 'security' ? 'account' : 'workspace');
+
+  const tabs: Array<{ id: RouteId; label: string }> =
+    resolvedScope === 'account'
+      ? [
+          { id: 'profile', label: 'Profile' },
+          { id: 'security', label: 'Security & Sessions' },
+        ]
+      : [
+          { id: 'workspace-settings', label: 'General' },
+          { id: 'workspace-members', label: 'Members' },
+        ];
 
   return (
-    <div className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-[#E4E4E7] dark:border-[#27272A]">
+    <div className="flex items-center gap-1 overflow-x-auto border-b border-[#E4E4E7] dark:border-[#27272A]">
       {tabs.map((tab) => {
         const active = activeRoute === tab.id;
         return (
@@ -736,7 +672,7 @@ export function SettingsTabsBar({
             onClick={() => onNavigate(tab.id)}
             className={`px-3 py-2 text-xs font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               active
-                ? 'border-[#8B5CF6] text-[#09090B] dark:text-[#FAFAFA]'
+                ? 'border-[#09090B] dark:border-[#FAFAFA] text-[#09090B] dark:text-[#FAFAFA]'
                 : 'border-transparent text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA]'
             }`}
           >
@@ -753,18 +689,16 @@ export function WorkspaceSettingsView({
   onNavigate,
   onWorkspaceUpdated,
   onWorkspaceDeleted,
-  onWorkspaceCreated,
   onNotify,
 }: {
   workspace: Workspace;
   onNavigate?: (route: RouteId) => void;
   onWorkspaceUpdated: () => Promise<void>;
   onWorkspaceDeleted: () => Promise<void>;
-  onWorkspaceCreated: (ws: Workspace) => void;
+  onWorkspaceCreated?: (ws: Workspace) => void;
   onNotify: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void;
 }) {
   const [name, setName] = useState(workspace.name);
-  const [newWsName, setNewWsName] = useState('');
   const [usage, setUsage] = useState<{
     endpoints: number;
     members: number;
@@ -813,25 +747,6 @@ export function WorkspaceSettingsView({
     }
   };
 
-  const handleCreateNew = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newWsName.trim()) return;
-    setBusy(true);
-    try {
-      const res = await apiRequest<{ workspace: Workspace }>('/workspaces', {
-        method: 'POST',
-        body: { name: newWsName },
-      });
-      setNewWsName('');
-      onNotify('success', 'Workspace created', res.workspace.name);
-      onWorkspaceCreated(res.workspace);
-    } catch (err) {
-      onNotify('error', 'Failed to create workspace', (err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleTransfer = async () => {
     if (!transferTarget) return;
     setBusy(true);
@@ -865,28 +780,30 @@ export function WorkspaceSettingsView({
     }
   };
 
+  const eligibleTransferMembers = members.filter((m) => m.role !== 'Owner');
+
   return (
     <div className="space-y-6 max-w-4xl">
       <PageHeader
-        title="Workspace Settings"
+        title="Workspace settings"
         description={
           <span className="inline-flex flex-wrap items-center gap-2 font-mono text-xs">
-            <span>ID: {workspace.id} · Slug: {workspace.slug}</span>
+            <span>{workspace.slug}</span>
+            <span aria-hidden="true">·</span>
+            <span title={workspace.id}>{truncateId(workspace.id)}</span>
             <CopyButton value={workspace.id} label="Copy ID" />
           </span>
         }
       />
 
-      <SettingsTabsBar activeRoute="workspace-settings" onNavigate={onNavigate} />
+      <SettingsTabsBar activeRoute="workspace-settings" scope="workspace" onNavigate={onNavigate} />
 
       <Card className="p-6">
         <form onSubmit={handleRename} className="space-y-4">
-          <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-            General Configuration
-          </h2>
+          <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">General</h2>
           <div className="flex flex-wrap gap-3 items-end">
             <div className="flex-1 min-w-[240px]">
-              <FieldLabel htmlFor="ws-name">Workspace Name</FieldLabel>
+              <FieldLabel htmlFor="ws-name">Workspace name</FieldLabel>
               <input
                 id="ws-name"
                 type="text"
@@ -901,7 +818,7 @@ export function WorkspaceSettingsView({
               variant="primary"
               disabled={busy || (workspace.role !== 'Owner' && workspace.role !== 'Admin')}
             >
-              Save Name
+              Save
             </Button>
           </div>
         </form>
@@ -909,28 +826,35 @@ export function WorkspaceSettingsView({
 
       <Card className="p-6">
         <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-          Monthly Quotas & Usage
+          Monthly usage
         </h2>
-        <div className="mt-4 grid sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+        <div className="mt-4 grid sm:grid-cols-2 lg:grid-cols-4 gap-5 text-xs">
           {[
             { label: 'Endpoints', used: usage?.endpoints ?? 0, max: workspace.quotas.maxEndpoints },
             { label: 'Members', used: usage?.members ?? 0, max: workspace.quotas.maxMembers },
-            { label: 'Events (Month)', used: usage?.eventsThisMonth ?? 0, max: workspace.quotas.maxEventsPerMonth },
-            { label: 'Deliveries (Month)', used: usage?.deliveriesThisMonth ?? 0, max: workspace.quotas.maxDeliveriesPerMonth },
+            { label: 'Events', used: usage?.eventsThisMonth ?? 0, max: workspace.quotas.maxEventsPerMonth },
+            { label: 'Deliveries', used: usage?.deliveriesThisMonth ?? 0, max: workspace.quotas.maxDeliveriesPerMonth },
           ].map((q) => {
             const pct = Math.min(100, q.max > 0 ? Math.round((q.used / q.max) * 100) : 0);
+            const barColor =
+              pct >= 95
+                ? 'bg-[#DC2626] dark:bg-[#EF4444]'
+                : pct >= 80
+                  ? 'bg-[#D97706] dark:bg-[#F59E0B]'
+                  : 'bg-[#09090B] dark:bg-[#FAFAFA]';
             return (
-              <div
-                key={q.label}
-                className="border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#09090B] rounded-lg p-3.5"
-              >
-                <p className="text-[#71717A] dark:text-[#A1A1AA]">{q.label}</p>
-                <p className="mt-1.5 text-base font-semibold font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-                  {q.used.toLocaleString()} / {q.max.toLocaleString()}
+              <div key={q.label}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#71717A] dark:text-[#A1A1AA]">{q.label}</span>
+                  <span className="font-mono tabular-nums text-[#71717A]">{pct}%</span>
+                </div>
+                <p className="mt-1 text-base font-semibold font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
+                  {q.used.toLocaleString()}
+                  <span className="text-xs font-normal text-[#71717A]"> / {q.max.toLocaleString()}</span>
                 </p>
-                <div className="mt-2.5 h-1.5 w-full rounded-full bg-[#E4E4E7] dark:bg-[#27272A] overflow-hidden">
+                <div className="mt-2 h-1.5 w-full rounded-full bg-[#E4E4E7] dark:bg-[#27272A] overflow-hidden">
                   <div
-                    className="h-full bg-[#8B5CF6] rounded-full transition-all duration-200"
+                    className={`h-full rounded-full transition-all duration-200 ${barColor}`}
                     style={{ width: `${pct}%` }}
                   />
                 </div>
@@ -940,78 +864,59 @@ export function WorkspaceSettingsView({
         </div>
       </Card>
 
-      <Card className="p-6">
-        <form onSubmit={handleCreateNew} className="space-y-4">
-          <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-            Create Additional Workspace
-          </h2>
+      {workspace.role === 'Owner' && eligibleTransferMembers.length > 0 && (
+        <Card className="p-6 space-y-4">
+          <div>
+            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+              Transfer ownership
+            </h2>
+            <p className="text-xs text-[#71717A] mt-0.5">
+              Assign Owner privileges to another member. Your role will change to Admin.
+            </p>
+          </div>
           <div className="flex flex-wrap gap-3 items-end">
-            <div className="flex-1 min-w-[240px]">
-              <FieldLabel htmlFor="new-ws-name">New Workspace Name</FieldLabel>
-              <input
-                id="new-ws-name"
-                type="text"
-                value={newWsName}
-                onChange={(e) => setNewWsName(e.target.value)}
-                placeholder="Production EU"
+            <div className="flex-1 min-w-[220px]">
+              <FieldLabel htmlFor="transfer-owner">New owner</FieldLabel>
+              <select
+                id="transfer-owner"
+                value={transferTarget}
+                onChange={(e) => setTransferTarget(e.target.value)}
                 className={inputBaseClass}
-              />
+              >
+                <option value="">Select member...</option>
+                {eligibleTransferMembers.map((m) => (
+                  <option key={m.userId} value={m.userId}>
+                    {m.user.name} ({m.user.email})
+                  </option>
+                ))}
+              </select>
             </div>
-            <Button type="submit" variant="secondary" disabled={busy || !newWsName.trim()}>
-              Create Workspace
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => setTransferConfirmOpen(true)}
+              disabled={!transferTarget || busy}
+            >
+              Transfer
             </Button>
           </div>
-        </form>
-      </Card>
+        </Card>
+      )}
 
       {workspace.role === 'Owner' && (
-        <Card className="p-6 border-[#EF4444]/30 dark:border-[#EF4444]/30 space-y-5">
-          <h2 className="text-sm font-semibold text-[#DC2626] dark:text-[#EF4444]">
-            Ownership & Danger Zone
-          </h2>
-          {members.filter((m) => m.role !== 'Owner').length > 0 && (
-            <div className="flex flex-wrap gap-3 items-end">
-              <div className="flex-1 min-w-[220px]">
-                <FieldLabel htmlFor="transfer-owner">Transfer Ownership to Member</FieldLabel>
-                <select
-                  id="transfer-owner"
-                  value={transferTarget}
-                  onChange={(e) => setTransferTarget(e.target.value)}
-                  className={inputBaseClass}
-                >
-                  <option value="">Select member...</option>
-                  {members
-                    .filter((m) => m.role !== 'Owner')
-                    .map((m) => (
-                      <option key={m.userId} value={m.userId}>
-                        {m.user.name} ({m.user.email})
-                      </option>
-                    ))}
-                </select>
-              </div>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => setTransferConfirmOpen(true)}
-                disabled={!transferTarget || busy}
-              >
-                Transfer Ownership
-              </Button>
-            </div>
-          )}
-
-          <div className="pt-4 border-t border-[#E4E4E7] dark:border-[#27272A] flex flex-wrap items-center justify-between gap-4">
+        <Card className="p-6 border-[#DC2626]/30 dark:border-[#DC2626]/35">
+          <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <p className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                Delete Workspace
-              </p>
-              <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">
-                Permanently deletes endpoints, API keys, events, deliveries, and audit logs.
+              <h2 className="text-sm font-semibold text-[#DC2626] dark:text-[#F87171]">
+                Delete workspace
+              </h2>
+              <p className="text-xs text-[#71717A] mt-0.5">
+                Permanently deletes endpoints, API keys, events, deliveries, and logs.
               </p>
             </div>
             <Button type="button" variant="danger" onClick={() => setDeleteOpen(true)}>
-              <Trash2 className="w-4 h-4" />
-              Delete Workspace
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete workspace
             </Button>
           </div>
         </Card>
@@ -1022,8 +927,8 @@ export function WorkspaceSettingsView({
         title="Transfer workspace ownership?"
         description={`Transfer Owner privileges for "${workspace.name}" to ${
           members.find((m) => m.userId === transferTarget)?.user.name || 'the selected member'
-        }? Your own role will be downgraded to Admin immediately.`}
-        confirmLabel="Confirm Ownership Transfer"
+        }? Your own role will become Admin immediately.`}
+        confirmLabel="Transfer ownership"
         danger
         busy={busy}
         onConfirm={() => void handleTransfer()}
@@ -1036,7 +941,7 @@ export function WorkspaceSettingsView({
         open={deleteOpen}
         title="Delete workspace permanently?"
         description={`This will permanently erase "${workspace.name}" and all associated endpoints, keys, events, and delivery logs.`}
-        confirmLabel="Delete Workspace"
+        confirmLabel="Delete workspace"
         danger
         busy={busy}
         onConfirm={() => void handleDelete()}
@@ -1067,8 +972,13 @@ export function WorkspaceMembersView({
   >([]);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState<'Admin' | 'Developer' | 'Viewer'>('Developer');
+  const [acceptOpen, setAcceptOpen] = useState(false);
   const [acceptToken, setAcceptToken] = useState('');
   const [devInviteToken, setDevInviteToken] = useState<string | null>(null);
+  const [showMatrix, setShowMatrix] = useState(false);
+  const [updatingRoleId, setUpdatingRoleId] = useState<string | null>(null);
+  const [removeTarget, setRemoveTarget] = useState<{ userId: string; name: string; email: string } | null>(null);
+  const [removing, setRemoving] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
@@ -1101,7 +1011,7 @@ export function WorkspaceMembersView({
       });
       setInviteEmail('');
       setDevInviteToken(res.inviteToken || null);
-      onNotify('success', 'Invitation created', `Invited ${inviteEmail} as ${inviteRole}`);
+      onNotify('success', 'Invitation sent', `Invited ${inviteEmail} as ${inviteRole}`);
       await load();
     } catch (err) {
       onNotify('error', 'Invite failed', (err as Error).message);
@@ -1116,6 +1026,7 @@ export function WorkspaceMembersView({
         body: { token: acceptToken },
       });
       setAcceptToken('');
+      setAcceptOpen(false);
       onNotify('success', 'Invitation accepted');
       await onWorkspaceRefresh();
       await load();
@@ -1125,6 +1036,7 @@ export function WorkspaceMembersView({
   };
 
   const handleRoleChange = async (userId: string, role: WorkspaceRole) => {
+    setUpdatingRoleId(userId);
     try {
       await apiRequest(`/workspaces/${workspace.id}/members/${userId}/role`, {
         method: 'PATCH',
@@ -1134,34 +1046,47 @@ export function WorkspaceMembersView({
       await load();
     } catch (err) {
       onNotify('error', 'Role update failed', (err as Error).message);
+    } finally {
+      setUpdatingRoleId(null);
     }
   };
 
-  const handleRemove = async (userId: string) => {
+  const handleConfirmRemove = async () => {
+    if (!removeTarget) return;
+    setRemoving(true);
     try {
-      await apiRequest(`/workspaces/${workspace.id}/members/${userId}`, { method: 'DELETE' });
+      await apiRequest(`/workspaces/${workspace.id}/members/${removeTarget.userId}`, {
+        method: 'DELETE',
+      });
+      setRemoveTarget(null);
       onNotify('success', 'Member removed');
       await load();
     } catch (err) {
       onNotify('error', 'Remove failed', (err as Error).message);
+    } finally {
+      setRemoving(false);
     }
   };
 
   return (
     <div className="space-y-6 max-w-5xl">
       <PageHeader
-        title="Members & Access Control"
-        description={`Manage Owner, Admin, Developer, and Viewer permissions for ${workspace.name}`}
+        title="Members"
+        description={`Manage team access for ${workspace.name}`}
+        actions={
+          <Button type="button" variant="secondary" size="sm" onClick={() => setAcceptOpen(true)}>
+            Join with token
+          </Button>
+        }
       />
 
-      <SettingsTabsBar activeRoute="workspace-members" onNavigate={onNavigate} />
+      <SettingsTabsBar activeRoute="workspace-members" scope="workspace" onNavigate={onNavigate} />
 
       {canManage && (
         <Card className="p-5">
-          <form onSubmit={handleInvite} className="space-y-4">
-            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA] flex items-center gap-2">
-              <UserPlus className="w-4 h-4 text-[#8B5CF6]" />
-              Invite Team Member
+          <form onSubmit={handleInvite} className="space-y-3">
+            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+              Invite member
             </h2>
             <div className="flex flex-wrap gap-3">
               <input
@@ -1182,12 +1107,12 @@ export function WorkspaceMembersView({
                 <option value="Viewer">Viewer</option>
               </select>
               <Button type="submit" variant="primary">
-                Send Invite
+                Send invite
               </Button>
             </div>
             {devInviteToken && (
-              <div className="text-xs font-mono rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-3 text-[#D97706] dark:text-[#F59E0B] break-all">
-                Dev Invitation Token (share with invited account): {devInviteToken}
+              <div className="text-xs font-mono rounded-lg border border-[#D97706]/30 bg-[#D97706]/5 p-3 text-[#B45309] dark:text-[#FBBF24] break-all">
+                Invitation token: {devInviteToken}
               </div>
             )}
           </form>
@@ -1195,7 +1120,53 @@ export function WorkspaceMembersView({
       )}
 
       <Card className="overflow-hidden">
-        <CardHeader title="Active Members" description={`${members.length} team member(s)`} />
+        <CardHeader
+          title="Active members"
+          description={`${members.length} member${members.length === 1 ? '' : 's'}`}
+          actions={
+            <button
+              type="button"
+              onClick={() => setShowMatrix((v) => !v)}
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
+            >
+              {showMatrix ? 'Hide roles' : 'Compare roles'}
+              {showMatrix ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+            </button>
+          }
+        />
+
+        {showMatrix && (
+          <div className="border-b border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#0D0D10] overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
+                <tr>
+                  <th className="py-2 px-5 font-medium">Role</th>
+                  <th className="py-2 px-4 font-medium">Read logs &amp; analytics</th>
+                  <th className="py-2 px-4 font-medium">Endpoints &amp; replay</th>
+                  <th className="py-2 px-4 font-medium">API keys &amp; members</th>
+                  <th className="py-2 px-5 font-medium">Delete / transfer</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A] text-[#52525B] dark:text-[#A1A1AA]">
+                {[
+                  { role: 'Owner', read: 'Yes', dev: 'Yes', admin: 'Yes', owner: 'Yes' },
+                  { role: 'Admin', read: 'Yes', dev: 'Yes', admin: 'Yes', owner: '—' },
+                  { role: 'Developer', read: 'Yes', dev: 'Yes', admin: '—', owner: '—' },
+                  { role: 'Viewer', read: 'Yes', dev: '—', admin: '—', owner: '—' },
+                ].map((row) => (
+                  <tr key={row.role}>
+                    <td className="py-2 px-5 font-medium text-[#09090B] dark:text-[#FAFAFA]">{row.role}</td>
+                    <td className="py-2 px-4">{row.read}</td>
+                    <td className="py-2 px-4">{row.dev}</td>
+                    <td className="py-2 px-4">{row.admin}</td>
+                    <td className="py-2 px-5">{row.owner}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
         {loading ? (
           <SkeletonRows rows={3} cols={4} />
         ) : (
@@ -1211,7 +1182,7 @@ export function WorkspaceMembersView({
               </thead>
               <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
                 {members.map((m) => (
-                  <tr key={m.id} className="hover:bg-[#F4F4F5]/60 dark:hover:bg-[#1C1C22]/50">
+                  <tr key={m.id} className="hover:bg-[#F4F4F5]/60 dark:hover:bg-[#18181B]">
                     <td className="py-3 px-5 font-medium text-[#09090B] dark:text-[#FAFAFA]">
                       {m.user.name}{' '}
                       {m.userId === currentUser.id && (
@@ -1225,8 +1196,9 @@ export function WorkspaceMembersView({
                       {canManage && m.role !== 'Owner' ? (
                         <select
                           value={m.role}
+                          disabled={updatingRoleId === m.userId}
                           onChange={(e) => void handleRoleChange(m.userId, e.target.value as WorkspaceRole)}
-                          className="rounded-md border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#09090B] px-2.5 py-1 text-xs text-[#09090B] dark:text-[#FAFAFA]"
+                          className="rounded-md border border-[#E4E4E7] dark:border-[#27272A] bg-white dark:bg-[#09090B] px-2.5 py-1 text-xs text-[#09090B] dark:text-[#FAFAFA] disabled:opacity-50"
                         >
                           <option value="Admin">Admin</option>
                           <option value="Developer">Developer</option>
@@ -1242,8 +1214,10 @@ export function WorkspaceMembersView({
                       {canManage && m.role !== 'Owner' && m.userId !== currentUser.id && (
                         <button
                           type="button"
-                          onClick={() => void handleRemove(m.userId)}
-                          className="text-xs font-medium text-[#DC2626] dark:text-[#EF4444] hover:underline cursor-pointer"
+                          onClick={() =>
+                            setRemoveTarget({ userId: m.userId, name: m.user.name, email: m.user.email })
+                          }
+                          className="text-xs font-medium text-[#DC2626] dark:text-[#F87171] hover:underline cursor-pointer"
                         >
                           Remove
                         </button>
@@ -1257,83 +1231,86 @@ export function WorkspaceMembersView({
         )}
       </Card>
 
-      {/* Role Permissions Matrix */}
-      <Card className="overflow-hidden">
-        <CardHeader
-          title="Roles & Permissions Matrix"
-          description="Server-enforced workspace RBAC capabilities"
-        />
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
-              <tr>
-                <th className="py-2.5 px-5 font-medium">Role</th>
-                <th className="py-2.5 px-4 font-medium">Read Events, Logs & Analytics</th>
-                <th className="py-2.5 px-4 font-medium">Endpoints, Replay & Ingest</th>
-                <th className="py-2.5 px-4 font-medium">API Keys & Team Admin</th>
-                <th className="py-2.5 px-5 font-medium">Delete / Transfer Ownership</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A] text-[#52525B] dark:text-[#A1A1AA]">
-              {[
-                { role: 'Owner', read: 'Yes', dev: 'Yes', admin: 'Yes', owner: 'Yes' },
-                { role: 'Admin', read: 'Yes', dev: 'Yes', admin: 'Yes', owner: 'No' },
-                { role: 'Developer', read: 'Yes', dev: 'Yes', admin: 'No', owner: 'No' },
-                { role: 'Viewer', read: 'Yes', dev: 'No', admin: 'No', owner: 'No' },
-              ].map((row) => (
-                <tr key={row.role}>
-                  <td className="py-2.5 px-5 font-semibold text-[#09090B] dark:text-[#FAFAFA]">{row.role}</td>
-                  <td className="py-2.5 px-4 font-mono">{row.read}</td>
-                  <td className="py-2.5 px-4 font-mono">{row.dev}</td>
-                  <td className="py-2.5 px-4 font-mono">{row.admin}</td>
-                  <td className="py-2.5 px-5 font-mono">{row.owner}</td>
+      {invitations.length > 0 && (
+        <Card className="overflow-hidden">
+          <CardHeader title="Invitations" description={`${invitations.length} total`} />
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
+                <tr>
+                  <th className="py-2.5 px-5 font-medium">Email</th>
+                  <th className="py-2.5 px-4 font-medium">Role</th>
+                  <th className="py-2.5 px-4 font-medium">Status</th>
+                  <th className="py-2.5 px-5 font-medium text-right">Expires</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </Card>
-
-      <div className="grid md:grid-cols-2 gap-6">
-        <Card className="p-5">
-          <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA] mb-3">
-            Pending & Recent Invitations
-          </h2>
-          {invitations.length === 0 ? (
-            <p className="text-xs text-[#71717A]">No invitations sent yet.</p>
-          ) : (
-            <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A] text-xs">
-              {invitations.map((inv) => (
-                <div key={inv.id} className="py-2.5 flex items-center justify-between gap-2">
-                  <span className="font-mono text-[#09090B] dark:text-[#FAFAFA]">{inv.email}</span>
-                  <span className="text-[#71717A] font-mono">
-                    {inv.role} · {inv.status}
-                  </span>
-                </div>
-              ))}
-            </div>
-          )}
+              </thead>
+              <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
+                {invitations.map((inv) => (
+                  <tr key={inv.id}>
+                    <td className="py-2.5 px-5 font-mono text-[#09090B] dark:text-[#FAFAFA]">
+                      {inv.email}
+                    </td>
+                    <td className="py-2.5 px-4 text-[#52525B] dark:text-[#A1A1AA]">{inv.role}</td>
+                    <td className="py-2.5 px-4">
+                      <StatusText status={inv.status} />
+                    </td>
+                    <td
+                      className="py-2.5 px-5 font-mono text-right text-[#71717A]"
+                      title={formatFullTimestamp(inv.expiresAt)}
+                    >
+                      {formatRelativeTime(inv.expiresAt)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </Card>
+      )}
 
-        <Card className="p-5">
-          <form onSubmit={handleAcceptInvite} className="space-y-3">
-            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-              Accept Workspace Invitation
-            </h2>
+      <Modal
+        open={acceptOpen}
+        title="Join workspace"
+        description="Paste an invitation token to join another workspace."
+        onClose={() => setAcceptOpen(false)}
+      >
+        <form onSubmit={handleAcceptInvite} className="space-y-4">
+          <div>
+            <FieldLabel htmlFor="invite-token-input">Invitation token</FieldLabel>
             <input
+              id="invite-token-input"
               type="text"
               required
+              autoFocus
               value={acceptToken}
               onChange={(e) => setAcceptToken(e.target.value)}
-              placeholder="Paste invitation token"
+              placeholder="Paste token"
               className={`${inputBaseClass} font-mono`}
             />
-            <Button type="submit" variant="secondary" size="sm">
-              Join Workspace
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setAcceptOpen(false)}>
+              Cancel
             </Button>
-          </form>
-        </Card>
-      </div>
+            <Button type="submit" variant="primary">
+              Join workspace
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <ConfirmModal
+        open={Boolean(removeTarget)}
+        title="Remove member?"
+        description={`Remove ${removeTarget?.name || 'this member'} (${removeTarget?.email || ''}) from "${workspace.name}"? They will lose access immediately.`}
+        confirmLabel="Remove member"
+        danger
+        busy={removing}
+        onConfirm={() => void handleConfirmRemove()}
+        onCancel={() => {
+          if (!removing) setRemoveTarget(null);
+        }}
+      />
     </div>
   );
 }
@@ -1515,7 +1492,7 @@ export function ProfileView({
         { method: 'POST' }
       );
       setOtpSentInfo(
-        `Verification code sent to ${user.email} (expires in ${Math.round(res.expiresInSeconds / 60)}m).`
+        `Code sent to ${user.email} (expires in ${Math.round(res.expiresInSeconds / 60)}m).`
       );
       onNotify('info', 'Verification code sent', `Check ${user.email} for your 6-digit code.`);
     } catch (err) {
@@ -1541,7 +1518,7 @@ export function ProfileView({
     reauthPopupRef.current = popup;
     if (!popup) {
       setReauthBusy(null);
-      setDeleteError('Popup was blocked by your browser. Allow popups for this site and try again.');
+      setDeleteError('Popup was blocked by your browser. Allow popups and try again.');
       return;
     }
 
@@ -1620,13 +1597,11 @@ export function ProfileView({
     e.preventDefault();
     setDeleteError(null);
     if (preflight && !preflight.canDelete) {
-      setDeleteError(
-        'You must transfer ownership of your shared workspace(s) before deleting your account.'
-      );
+      setDeleteError('Transfer ownership of shared workspace(s) before deleting your account.');
       return;
     }
     if (verifyMethod === 'password' && !deletePassword) {
-      setDeleteError('Please enter your current password to continue.');
+      setDeleteError('Enter your current password to continue.');
       return;
     }
     if (verifyMethod === 'email_otp' && !/^\d{6}$/.test(deleteOtp.trim())) {
@@ -1634,11 +1609,11 @@ export function ProfileView({
       return;
     }
     if (verifyMethod === 'oauth_reauth' && !reauthToken) {
-      setDeleteError('Complete OAuth re-authentication before deleting your account.');
+      setDeleteError('Complete OAuth re-authentication first.');
       return;
     }
     if (deleteConfirmText.trim() !== 'DELETE') {
-      setDeleteError('Type DELETE exactly in the confirmation box to proceed.');
+      setDeleteError('Type DELETE to confirm.');
       return;
     }
     setDeleteModalOpen(true);
@@ -1669,11 +1644,7 @@ export function ProfileView({
       setDeleteOtp('');
       setReauthToken(null);
       setDeleteConfirmText('');
-      onNotify(
-        'success',
-        'Account permanently deleted',
-        'Your credentials, sessions, and owned solo workspace data have been erased.'
-      );
+      onNotify('success', 'Account deleted');
       onAccountDeleted?.();
     } catch (err) {
       const message = (err as Error).message || 'Failed to delete account';
@@ -1707,16 +1678,24 @@ export function ProfileView({
     deleteConfirmText.trim() === 'DELETE' &&
     !deleteBusy;
 
+  const verifyOptions: Array<{ value: 'password' | 'email_otp' | 'oauth_reauth'; label: string }> = [
+    ...(hasPassword ? [{ value: 'password' as const, label: 'Password' }] : []),
+    ...(canUseEmailOtp ? [{ value: 'email_otp' as const, label: 'Email code' }] : []),
+    ...(linkedOAuthProviders.length > 0 ? [{ value: 'oauth_reauth' as const, label: 'OAuth' }] : []),
+  ];
+
   return (
     <div className="space-y-6 max-w-3xl">
       <PageHeader
-        title="User Profile & Account Settings"
+        title="Profile"
         description={
-          <span className="font-mono text-xs">Account ID: {user.id}</span>
+          <span className="font-mono text-xs" title={user.id}>
+            {truncateId(user.id)}
+          </span>
         }
       />
 
-      <SettingsTabsBar activeRoute="profile" onNavigate={onNavigate} />
+      <SettingsTabsBar activeRoute="profile" scope="account" onNavigate={onNavigate} />
 
       <Card className="p-6">
         <form onSubmit={handleSave} className="space-y-4">
@@ -1731,7 +1710,7 @@ export function ProfileView({
             />
           </div>
           <div>
-            <FieldLabel htmlFor="prof-name">Display Name</FieldLabel>
+            <FieldLabel htmlFor="prof-name">Display name</FieldLabel>
             <input
               id="prof-name"
               type="text"
@@ -1742,7 +1721,7 @@ export function ProfileView({
             />
           </div>
           <Button type="submit" variant="primary">
-            Save Profile
+            Save profile
           </Button>
         </form>
       </Card>
@@ -1751,30 +1730,30 @@ export function ProfileView({
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-              Email Verification &amp; Notifications
+              Email verification
             </h2>
-            <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5 flex items-center gap-1.5">
+            <p className="text-xs text-[#71717A] mt-0.5 flex items-center gap-1.5">
               {user.emailVerified ? (
                 <>
-                  <CheckCircle2 className="w-3.5 h-3.5 text-[#10B981]" />
-                  <span>Verified — account notifications enabled for {user.email}</span>
+                  <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A] dark:text-[#22C55E]" />
+                  <span>Verified ({user.email})</span>
                 </>
               ) : (
-                <span>Pending verification — verify your email to receive security notices</span>
+                <span>Unverified — confirm your email to receive security notices.</span>
               )}
             </p>
           </div>
           {!user.emailVerified && (
             <Button type="button" variant="secondary" size="sm" onClick={() => void handleResend()}>
-              Generate Verification Token
+              Send token
             </Button>
           )}
         </div>
         {!user.emailVerified && (
           <form onSubmit={handleVerify} className="space-y-3">
             {devToken && (
-              <p className="text-xs font-mono text-[#D97706] dark:text-[#F59E0B] break-all">
-                Dev Verification Token: {devToken}
+              <p className="text-xs font-mono text-[#B45309] dark:text-[#FBBF24] break-all">
+                Token: {devToken}
               </p>
             )}
             <div className="flex gap-2">
@@ -1793,25 +1772,16 @@ export function ProfileView({
         )}
       </Card>
 
-      {/* Danger Zone: Permanent Account Deletion */}
-      <Card className="p-6 border-[#EF4444]/40 dark:border-[#EF4444]/35 space-y-5">
+      {/* Danger Zone: Account Deletion */}
+      <Card className="p-6 border-[#DC2626]/30 dark:border-[#DC2626]/35 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-4 h-4 text-[#DC2626] dark:text-[#EF4444] shrink-0 mt-0.5" />
-            <div>
-              <h2 className="text-sm font-semibold text-[#DC2626] dark:text-[#EF4444]">
-                Danger Zone — Delete Account
-              </h2>
-              <p className="text-xs text-[#52525B] dark:text-[#A1A1AA] mt-1 leading-relaxed">
-                Permanently deletes your Zenvoket user account, personal credentials, active sessions, refresh tokens,
-                solo workspace API keys, workspace memberships, and any solo workspaces you own (including their endpoints,
-                signing secrets, events, deliveries, outbox jobs, and captures). API keys you created inside shared
-                workspaces are safely transferred to each workspace owner so team integrations stay online.{' '}
-                <strong className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                  This action is permanent and cannot be undone.
-                </strong>
-              </p>
-            </div>
+          <div>
+            <h2 className="text-sm font-semibold text-[#DC2626] dark:text-[#F87171]">
+              Delete account
+            </h2>
+            <p className="text-xs text-[#71717A] mt-1 leading-relaxed">
+              Permanently erases your credentials, sessions, and solo workspaces. API keys in shared workspaces transfer to each workspace owner so integrations stay online.
+            </p>
           </div>
           <Button
             type="button"
@@ -1826,121 +1796,84 @@ export function ProfileView({
         </div>
 
         {preflightError && (
-          <div className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3.5 py-2.5 text-xs text-[#DC2626] dark:text-[#EF4444]">
-            Unable to inspect workspace ownership: {preflightError}
-          </div>
+          <p className="text-xs text-[#DC2626] dark:text-[#F87171]">
+            Unable to check workspace ownership: {preflightError}
+          </p>
         )}
 
         {preflight && (
-          <div className="space-y-3 border-t border-[#E4E4E7] dark:border-[#27272A] pt-4 text-xs">
+          <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A] border-t border-[#E4E4E7] dark:border-[#27272A] text-xs">
             {preflight.blockingOwnedSharedWorkspaces.length > 0 && (
-              <div className="rounded-lg border border-[#F59E0B]/40 bg-[#F59E0B]/10 p-3.5 space-y-2.5">
-                <p className="font-medium text-[#B45309] dark:text-[#F59E0B]">
-                  Ownership transfer required before account deletion
+              <div className="py-3.5 space-y-2">
+                <p className="font-medium text-[#B45309] dark:text-[#FBBF24]">
+                  Transfer ownership before deleting
                 </p>
-                <p className="text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
-                  You are the Owner of shared workspace(s) with other active members. Transfer ownership or remove
-                  other members first so shared data is not lost:
-                </p>
-                <div className="divide-y divide-[#F59E0B]/20">
-                  {preflight.blockingOwnedSharedWorkspaces.map((ws) => (
-                    <div
-                      key={ws.workspaceId}
-                      className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                          {ws.workspaceName}{' '}
-                          <span className="font-mono text-[11px] text-[#71717A]">({ws.workspaceSlug})</span>
-                        </p>
-                        <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                          {ws.memberCount} members · Eligible targets:{' '}
-                          {ws.eligibleTransferTargets.map((t) => t.name).join(', ')}
-                        </p>
-                      </div>
-                      {onSwitchWorkspaceRoute && (
-                        <Button
-                          type="button"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => onSwitchWorkspaceRoute(ws.workspaceId, 'workspace-settings')}
-                        >
-                          Transfer Ownership
-                        </Button>
-                      )}
+                {preflight.blockingOwnedSharedWorkspaces.map((ws) => (
+                  <div key={ws.workspaceId} className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
+                        {ws.workspaceName} · <span className="text-[#71717A] font-normal">{ws.memberCount} members</span>
+                      </p>
+                      <p className="text-[11px] text-[#71717A]">
+                        Eligible: {ws.eligibleTransferTargets.map((t) => t.name).join(', ')}
+                      </p>
                     </div>
-                  ))}
-                </div>
+                    {onSwitchWorkspaceRoute && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => onSwitchWorkspaceRoute(ws.workspaceId, 'workspace-settings')}
+                      >
+                        Transfer
+                      </Button>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
 
             {(preflight.affectedSharedWorkspaceApiKeys?.length ?? 0) > 0 && (
-              <div className="rounded-lg border border-[#8B5CF6]/40 bg-[#8B5CF6]/10 p-3.5 space-y-2">
-                <p className="font-medium text-[#6D28D9] dark:text-[#C4B5FD]">
-                  Shared Workspace API Keys Protected (Ownership Transfer)
+              <div className="py-3.5 space-y-1.5">
+                <p className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
+                  Shared API keys to preserve
                 </p>
-                <p className="text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
-                  The following API keys were created by you in shared workspaces. They will NOT be deleted—ownership
-                  will automatically transfer to the workspace owner so teammates keep uninterrupted access:
-                </p>
-                <div className="space-y-1.5">
-                  {preflight.affectedSharedWorkspaceApiKeys!.map((wsGroup) => (
-                    <div
-                      key={wsGroup.workspaceId}
-                      className="rounded border border-[#8B5CF6]/25 bg-white/70 dark:bg-[#09090B]/70 px-3 py-2"
-                    >
-                      <p className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                        {wsGroup.workspaceName}{' '}
-                        <span className="font-normal text-[#71717A] dark:text-[#A1A1AA]">
-                          → transferring to {wsGroup.newOwnerName}
-                        </span>
-                      </p>
-                      <ul className="mt-1 space-y-0.5 font-mono text-[11px] text-[#52525B] dark:text-[#A1A1AA]">
-                        {wsGroup.apiKeys.map((k) => (
-                          <li key={k.id}>
-                            {k.name} ({k.keyPrefix}…)
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ))}
-                </div>
+                {preflight.affectedSharedWorkspaceApiKeys!.map((wsGroup) => (
+                  <div key={wsGroup.workspaceId} className="text-[#52525B] dark:text-[#A1A1AA]">
+                    <span className="text-[#09090B] dark:text-[#FAFAFA] font-medium">
+                      {wsGroup.workspaceName}
+                    </span>{' '}
+                    → {wsGroup.newOwnerName}:{' '}
+                    <span className="font-mono text-[11px]">
+                      {wsGroup.apiKeys.map((k) => `${k.name} (${k.keyPrefix}…)`).join(', ')}
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
 
-            <div className="grid sm:grid-cols-2 gap-3">
-              <div className="rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#09090B] p-3">
+            <div className="py-3.5 grid sm:grid-cols-2 gap-4">
+              <div>
                 <p className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                  Solo Workspaces to Permanently Erase ({preflight.soloWorkspacesToDelete.length})
+                  Solo workspaces erased ({preflight.soloWorkspacesToDelete.length})
                 </p>
-                {preflight.soloWorkspacesToDelete.length === 0 ? (
-                  <p className="mt-1 text-[#71717A]">None</p>
-                ) : (
-                  <ul className="mt-1.5 space-y-1 text-[#52525B] dark:text-[#A1A1AA] font-mono text-[11px]">
-                    {preflight.soloWorkspacesToDelete.map((w) => (
-                      <li key={w.workspaceId} className="truncate">
-                        {w.workspaceName} ({w.workspaceSlug})
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <p className="mt-1 text-[#71717A] font-mono text-[11px]">
+                  {preflight.soloWorkspacesToDelete.length === 0
+                    ? 'None'
+                    : preflight.soloWorkspacesToDelete.map((w) => w.workspaceName).join(', ')}
+                </p>
               </div>
-
-              <div className="rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#09090B] p-3">
+              <div>
                 <p className="font-medium text-[#09090B] dark:text-[#FAFAFA]">
-                  Shared Workspaces You Will Leave ({preflight.sharedMemberWorkspacesToLeave.length})
+                  Shared workspaces left ({preflight.sharedMemberWorkspacesToLeave.length})
                 </p>
-                {preflight.sharedMemberWorkspacesToLeave.length === 0 ? (
-                  <p className="mt-1 text-[#71717A]">None</p>
-                ) : (
-                  <ul className="mt-1.5 space-y-1 text-[#52525B] dark:text-[#A1A1AA] font-mono text-[11px]">
-                    {preflight.sharedMemberWorkspacesToLeave.map((w) => (
-                      <li key={w.workspaceId} className="truncate">
-                        {w.workspaceName} ({w.role || 'Member'})
-                      </li>
-                    ))}
-                  </ul>
-                )}
+                <p className="mt-1 text-[#71717A] font-mono text-[11px]">
+                  {preflight.sharedMemberWorkspacesToLeave.length === 0
+                    ? 'None'
+                    : preflight.sharedMemberWorkspacesToLeave
+                        .map((w) => `${w.workspaceName} (${w.role || 'Member'})`)
+                        .join(', ')}
+                </p>
               </div>
             </div>
           </div>
@@ -1948,63 +1881,29 @@ export function ProfileView({
 
         <form onSubmit={handleOpenDeleteConfirm} className="space-y-4 border-t border-[#E4E4E7] dark:border-[#27272A] pt-4">
           {deleteError && (
-            <div
-              role="alert"
-              className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3.5 py-2.5 text-xs text-[#DC2626] dark:text-[#EF4444]"
-            >
+            <p role="alert" className="text-xs text-[#DC2626] dark:text-[#F87171]">
               {deleteError}
-            </div>
+            </p>
           )}
 
-          <div className="space-y-2">
-            <FieldLabel>Verification Method</FieldLabel>
-            <div className="flex flex-wrap gap-2">
-              {hasPassword && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={verifyMethod === 'password' ? 'primary' : 'secondary'}
-                  onClick={() => {
-                    setVerifyMethod('password');
-                    setDeleteError(null);
-                  }}
-                >
-                  Current Password
-                </Button>
-              )}
-              {canUseEmailOtp && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={verifyMethod === 'email_otp' ? 'primary' : 'secondary'}
-                  onClick={() => {
-                    setVerifyMethod('email_otp');
-                    setDeleteError(null);
-                  }}
-                >
-                  Email Verification Code
-                </Button>
-              )}
-              {linkedOAuthProviders.length > 0 && (
-                <Button
-                  type="button"
-                  size="sm"
-                  variant={verifyMethod === 'oauth_reauth' ? 'primary' : 'secondary'}
-                  onClick={() => {
-                    setVerifyMethod('oauth_reauth');
-                    setDeleteError(null);
-                  }}
-                >
-                  OAuth Re-Authentication
-                </Button>
-              )}
+          {verifyOptions.length > 1 && (
+            <div>
+              <FieldLabel>Verification method</FieldLabel>
+              <SegmentedControl
+                value={verifyMethod}
+                onChange={(next) => {
+                  setVerifyMethod(next);
+                  setDeleteError(null);
+                }}
+                options={verifyOptions}
+              />
             </div>
-          </div>
+          )}
 
           <div className="grid sm:grid-cols-2 gap-4">
             {verifyMethod === 'password' && (
               <div>
-                <FieldLabel htmlFor="delete-account-password">Confirm Current Password</FieldLabel>
+                <FieldLabel htmlFor="delete-account-password">Current password</FieldLabel>
                 <input
                   id="delete-account-password"
                   type="password"
@@ -2015,15 +1914,15 @@ export function ProfileView({
                     if (deleteError) setDeleteError(null);
                   }}
                   disabled={blockedByOwnership || deleteBusy}
-                  placeholder="Enter current password"
+                  placeholder="Enter password"
                   className={inputBaseClass}
                 />
               </div>
             )}
 
             {verifyMethod === 'email_otp' && (
-              <div className="space-y-2">
-                <FieldLabel htmlFor="delete-account-otp">6-Digit Email Security Code</FieldLabel>
+              <div className="space-y-1.5">
+                <FieldLabel htmlFor="delete-account-otp">6-digit email code</FieldLabel>
                 <div className="flex gap-2">
                   <input
                     id="delete-account-otp"
@@ -2047,25 +1946,23 @@ export function ProfileView({
                     disabled={blockedByOwnership || otpBusy || deleteBusy}
                     onClick={() => void handleRequestDeletionOtp()}
                   >
-                    {otpBusy ? 'Sending…' : 'Send Code'}
+                    {otpBusy ? 'Sending…' : 'Send code'}
                   </Button>
                 </div>
                 {otpSentInfo && (
-                  <p className="text-[11px] text-[#10B981]">{otpSentInfo}</p>
+                  <p className="text-[11px] text-[#16A34A] dark:text-[#22C55E]">{otpSentInfo}</p>
                 )}
               </div>
             )}
 
             {verifyMethod === 'oauth_reauth' && (
-              <div className="space-y-2">
-                <FieldLabel>Confirm OAuth Identity</FieldLabel>
+              <div className="space-y-1.5">
+                <FieldLabel>OAuth identity</FieldLabel>
                 {reauthToken ? (
-                  <div className="rounded-lg border border-[#10B981]/40 bg-[#10B981]/10 px-3 py-2 text-xs text-[#10B981] flex items-center gap-2">
+                  <p className="text-xs text-[#16A34A] dark:text-[#22C55E] flex items-center gap-1.5 h-9">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span>
-                      Verified via {reauthProvider === 'github' ? 'GitHub' : 'Google'}
-                    </span>
-                  </div>
+                    Verified via {reauthProvider === 'github' ? 'GitHub' : 'Google'}
+                  </p>
                 ) : (
                   <div className="flex flex-wrap gap-2">
                     {linkedOAuthProviders.map((prov) => (
@@ -2079,7 +1976,7 @@ export function ProfileView({
                       >
                         {reauthBusy === prov
                           ? 'Verifying…'
-                          : `Re-authenticate with ${prov === 'google' ? 'Google' : 'GitHub'}`}
+                          : `Verify with ${prov === 'google' ? 'Google' : 'GitHub'}`}
                       </Button>
                     ))}
                   </div>
@@ -2089,7 +1986,7 @@ export function ProfileView({
 
             <div>
               <FieldLabel htmlFor="delete-account-confirm">
-                Type <span className="font-mono font-semibold text-[#DC2626] dark:text-[#EF4444]">DELETE</span> to confirm
+                Type <span className="font-mono font-semibold text-[#DC2626] dark:text-[#F87171]">DELETE</span> to confirm
               </FieldLabel>
               <input
                 id="delete-account-confirm"
@@ -2107,13 +2004,10 @@ export function ProfileView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-              Your sessions and solo workspace keys stop working immediately; shared workspace keys are preserved for the workspace owner.
-            </p>
+          <div className="flex justify-end">
             <Button type="submit" variant="danger" disabled={!canOpenDeleteModal}>
-              <Trash2 className="w-4 h-4" />
-              Delete Account Permanently
+              <Trash2 className="w-3.5 h-3.5" />
+              Delete Account
             </Button>
           </div>
         </form>
@@ -2121,15 +2015,15 @@ export function ProfileView({
 
       <ConfirmModal
         open={deleteModalOpen}
-        title="Permanently delete your Zenvoket account?"
-        description={`This immediately revokes all sessions and solo-workspace API keys for ${user.email}, permanently deletes ${
+        title="Delete your account?"
+        description={`This immediately revokes all sessions for ${user.email}, deletes ${
           preflight?.soloWorkspacesToDelete.length ?? 0
-        } solo workspace(s) and all webhook data, removes you from ${
+        } solo workspace(s), removes you from ${
           preflight?.sharedMemberWorkspacesToLeave.length ?? 0
-        } shared workspace(s), and transfers ownership of ${
+        } shared workspace(s), and transfers ${
           preflight?.affectedSharedWorkspaceApiKeys?.reduce((sum, w) => sum + w.apiKeys.length, 0) ?? 0
-        } shared workspace API key(s). This action cannot be reversed.`}
-        confirmLabel="Yes, Permanently Delete Account"
+        } shared API key(s). This cannot be undone.`}
+        confirmLabel="Delete Account"
         danger
         busy={deleteBusy}
         onConfirm={() => void handleConfirmPermanentDelete()}
@@ -2142,10 +2036,12 @@ export function ProfileView({
 }
 
 export function SecuritySessionsView({
+  hasPassword = true,
   onNavigate,
   onLoggedOutAll,
   onNotify,
 }: {
+  hasPassword?: boolean;
   onNavigate?: (route: RouteId) => void;
   onLoggedOutAll: () => void;
   onNotify: (kind: 'success' | 'error' | 'info', title: string, detail?: string) => void;
@@ -2155,6 +2051,9 @@ export function SecuritySessionsView({
   >([]);
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [revokeTarget, setRevokeTarget] = useState<{ id: string; label: string } | null>(null);
+  const [logoutAllOpen, setLogoutAllOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
 
   const loadSessions = useCallback(async () => {
@@ -2182,139 +2081,194 @@ export function SecuritySessionsView({
       });
       setCurrentPassword('');
       setNewPassword('');
-      onNotify('success', 'Password changed', 'All sessions have been revoked for security.');
+      onNotify('success', 'Password changed', 'All sessions have been signed out.');
       onLoggedOutAll();
     } catch (err) {
       onNotify('error', 'Password change failed', (err as Error).message);
     }
   };
 
-  const handleRevokeSession = async (id: string) => {
+  const handleConfirmRevoke = async () => {
+    if (!revokeTarget) return;
+    setBusy(true);
     try {
-      await apiRequest(`/auth/sessions/${id}`, { method: 'DELETE' });
+      await apiRequest(`/auth/sessions/${revokeTarget.id}`, { method: 'DELETE' });
+      setRevokeTarget(null);
       onNotify('success', 'Session revoked');
       await loadSessions();
     } catch (err) {
       onNotify('error', 'Failed to revoke session', (err as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleLogoutAll = async () => {
+  const handleConfirmLogoutAll = async () => {
+    setBusy(true);
     try {
       await apiRequest('/auth/logout-all', { method: 'POST' });
-      onNotify('success', 'Logged out of all devices');
+      setLogoutAllOpen(false);
+      onNotify('success', 'Signed out of all devices');
       onLoggedOutAll();
     } catch (err) {
-      onNotify('error', 'Failed to log out all devices', (err as Error).message);
+      onNotify('error', 'Failed to sign out all devices', (err as Error).message);
+    } finally {
+      setBusy(false);
     }
   };
+
+  const strength = getPasswordStrength(newPassword);
 
   return (
     <div className="space-y-6 max-w-4xl">
       <PageHeader
-        title="Security & Active Sessions"
-        description="Rotating refresh token families with reuse detection and password rotation"
+        title="Security & sessions"
+        description="Manage your password and devices signed in to your account."
         actions={
-          <Button type="button" variant="danger" size="sm" onClick={() => void handleLogoutAll()}>
-            <Shield className="w-3.5 h-3.5" />
+          <Button type="button" variant="danger" size="sm" onClick={() => setLogoutAllOpen(true)}>
             Log out all devices
           </Button>
         }
       />
 
-      <SettingsTabsBar activeRoute="security" onNavigate={onNavigate} />
+      <SettingsTabsBar activeRoute="security" scope="account" onNavigate={onNavigate} />
 
-      <Card className="p-6">
-        <form onSubmit={handleChangePassword} className="space-y-4">
+      {hasPassword ? (
+        <Card className="p-6">
+          <form onSubmit={handleChangePassword} className="space-y-4">
+            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+              Change password
+            </h2>
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <FieldLabel htmlFor="curr-pw">Current password</FieldLabel>
+                <input
+                  id="curr-pw"
+                  type="password"
+                  required
+                  value={currentPassword}
+                  onChange={(e) => setCurrentPassword(e.target.value)}
+                  placeholder="Current password"
+                  className={inputBaseClass}
+                />
+              </div>
+              <div>
+                <FieldLabel htmlFor="new-pw">New password</FieldLabel>
+                <input
+                  id="new-pw"
+                  type="password"
+                  required
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Min 8 chars, upper, lower & digit"
+                  className={inputBaseClass}
+                />
+                {newPassword && (
+                  <div className="mt-2 space-y-1">
+                    <div className="grid grid-cols-4 gap-1">
+                      {[1, 2, 3, 4].map((step) => (
+                        <div
+                          key={step}
+                          className={`h-1 rounded-full ${
+                            step <= strength.score
+                              ? strength.color
+                              : 'bg-[#E4E4E7] dark:bg-[#27272A]'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                    <p className="text-[11px] text-[#71717A]">
+                      Password strength: <span className="font-medium text-[#09090B] dark:text-[#FAFAFA]">{strength.label}</span>
+                    </p>
+                  </div>
+                )}
+              </div>
+            </div>
+            <Button type="submit" variant="primary">
+              Update password
+            </Button>
+          </form>
+        </Card>
+      ) : (
+        <Card className="p-5">
           <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-            Change Password
+            Single sign-on account
           </h2>
-          <div className="grid sm:grid-cols-2 gap-4">
-            <div>
-              <FieldLabel htmlFor="curr-pw">Current password</FieldLabel>
-              <input
-                id="curr-pw"
-                type="password"
-                required
-                value={currentPassword}
-                onChange={(e) => setCurrentPassword(e.target.value)}
-                placeholder="Current password"
-                className={inputBaseClass}
-              />
-            </div>
-            <div>
-              <FieldLabel htmlFor="new-pw">New password</FieldLabel>
-              <input
-                id="new-pw"
-                type="password"
-                required
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Min 8 chars, upper, lower & digit"
-                className={inputBaseClass}
-              />
-            </div>
-          </div>
-          <Button type="submit" variant="primary">
-            Update Password
-          </Button>
-        </form>
-      </Card>
+          <p className="text-xs text-[#71717A] mt-1">
+            You sign in with an external OAuth provider, so no password is stored for this account.
+          </p>
+        </Card>
+      )}
 
       <Card className="overflow-hidden">
         <CardHeader
-          title="Active Refresh Sessions"
-          description={`${sessions.length} active token session(s)`}
+          title="Active sessions"
+          description={`${sessions.length} signed-in device${sessions.length === 1 ? '' : 's'}`}
         />
         {loading ? (
-          <SkeletonRows rows={3} cols={4} />
+          <SkeletonRows rows={3} cols={3} />
         ) : sessions.length === 0 ? (
           <EmptyState
             icon={Key}
             title="No active sessions"
-            description="Sign in again to start a new refresh token family."
+            description="Sign in again to start a new session."
           />
         ) : (
           <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A] text-xs">
-            {sessions.map((s) => (
-              <div key={s.id} className="px-5 py-3.5 flex items-center justify-between gap-4">
-                <div className="min-w-0">
-                  <p className="font-mono text-[#09090B] dark:text-[#FAFAFA] truncate">
-                    {s.id} · IP {s.ipAddress}
-                  </p>
-                  <p className="text-[#71717A] dark:text-[#A1A1AA] truncate mt-0.5">
-                    {s.userAgent} · Expires {new Date(s.expiresAt).toLocaleDateString()}
-                  </p>
+            {sessions.map((s) => {
+              const deviceLabel = parseUserAgent(s.userAgent);
+              return (
+                <div key={s.id} className="px-5 py-3.5 flex items-center justify-between gap-4">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-[#09090B] dark:text-[#FAFAFA] truncate">
+                      {deviceLabel}
+                    </p>
+                    <p
+                      className="text-xs font-mono text-[#71717A] truncate mt-0.5"
+                      title={s.userAgent}
+                    >
+                      {s.ipAddress || 'Unknown IP'} · expires {formatRelativeTime(s.expiresAt)}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setRevokeTarget({ id: s.id, label: deviceLabel })}
+                    className="text-xs font-medium text-[#DC2626] dark:text-[#F87171] hover:underline shrink-0 cursor-pointer"
+                  >
+                    Revoke
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void handleRevokeSession(s.id)}
-                  className="text-xs font-medium text-[#DC2626] dark:text-[#EF4444] hover:underline shrink-0 cursor-pointer"
-                >
-                  Revoke
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </Card>
 
-      {onNavigate && (
-        <Card className="p-5 border-[#EF4444]/30 dark:border-[#EF4444]/30 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h2 className="text-sm font-semibold text-[#DC2626] dark:text-[#EF4444]">
-              Permanent Account Deletion
-            </h2>
-            <p className="text-xs text-[#71717A] dark:text-[#A1A1AA] mt-0.5">
-              Review owned workspaces and permanently delete your account from User Settings → Danger Zone.
-            </p>
-          </div>
-          <Button type="button" variant="danger" size="sm" onClick={() => onNavigate('profile')}>
-            <Trash2 className="w-3.5 h-3.5" />
-            Open Danger Zone
-          </Button>
-        </Card>
-      )}
+      <ConfirmModal
+        open={Boolean(revokeTarget)}
+        title="Revoke session?"
+        description={`Sign out ${revokeTarget?.label || 'this device'}? It will need to sign in again to access Zenvoket.`}
+        confirmLabel="Revoke session"
+        danger
+        busy={busy}
+        onConfirm={() => void handleConfirmRevoke()}
+        onCancel={() => {
+          if (!busy) setRevokeTarget(null);
+        }}
+      />
+
+      <ConfirmModal
+        open={logoutAllOpen}
+        title="Log out of all devices?"
+        description="This revokes every active session, including this browser. You will need to sign in again."
+        confirmLabel="Log out all devices"
+        danger
+        busy={busy}
+        onConfirm={() => void handleConfirmLogoutAll()}
+        onCancel={() => {
+          if (!busy) setLogoutAllOpen(false);
+        }}
+      />
     </div>
   );
 }

@@ -196,12 +196,54 @@ export function resolveRuntimeRoleFlags(env: NodeJS.ProcessEnv = process.env): {
   };
 }
 
+export function isGmailSmtpHost(host: string): boolean {
+  return /(^|\.)gmail\.com$|(^|\.)googlemail\.com$/i.test(host.trim());
+}
+
+export function extractEmailAddress(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const angleMatch = trimmed.match(/<([^<>]+)>/);
+  const candidate = (angleMatch ? angleMatch[1] : trimmed).trim().toLowerCase();
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+
+export function validateOriginUrl(raw: string, label: string): string {
+  const cleaned = raw.trim().replace(/\/+$/, '');
+  if (!cleaned) {
+    throw new Error(`${label} cannot be empty`);
+  }
+  if (cleaned === '*' || cleaned.includes('*')) {
+    throw new Error(`Invalid ${label}: wildcard origins are not allowed`);
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new Error(`Invalid ${label}: "${cleaned}" must be a valid http:// or https:// URL`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Invalid ${label}: "${cleaned}" must use http:// or https:// protocol`);
+  }
+  if (!parsed.hostname) {
+    throw new Error(`Invalid ${label}: "${cleaned}" must include a valid hostname`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`Invalid ${label}: credentials are not allowed in origin URLs`);
+  }
+  return parsed.origin;
+}
+
 function normalizeExactOrigin(raw: string): string | null {
   const cleaned = raw.trim().replace(/\/+$/, '');
   if (!cleaned || cleaned === '*' || cleaned.includes('*')) return null;
   try {
     const parsed = new URL(cleaned);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
     return parsed.origin;
   } catch {
     return null;
@@ -248,15 +290,33 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ZenvoketEnvCon
     }
   }
 
-  const rawPublic = (env.PUBLIC_URL || env.APP_URL || '').trim().replace(/\/+$/, '');
+  const rawAppUrl = (env.APP_URL || '').trim().replace(/\/+$/, '');
+  const rawPublicUrl = (env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
+  if (rawAppUrl) validateOriginUrl(rawAppUrl, 'APP_URL');
+  if (rawPublicUrl) validateOriginUrl(rawPublicUrl, 'PUBLIC_URL');
+
+  const rawPublic = rawPublicUrl || rawAppUrl;
   const vercelUrl = env.VERCEL_URL?.trim()
     ? `https://${env.VERCEL_URL.trim().replace(/^https?:\/\//, '').replace(/\/+$/, '')}`
     : '';
+  if (vercelUrl) validateOriginUrl(vercelUrl, 'VERCEL_URL');
+
   const publicUrl = rawPublic || vercelUrl || (isProd ? '' : `http://localhost:${port}`);
   const appUrl = publicUrl;
   const rawFrontend = (env.FRONTEND_URL || '').trim().replace(/\/+$/, '');
+  if (rawFrontend) validateOriginUrl(rawFrontend, 'FRONTEND_URL');
   const frontendUrl = rawFrontend || publicUrl;
   const rawMongoUri = env.MONGODB_URI?.trim() || '';
+
+  const rawTrustedOrigins = env.TRUSTED_ORIGINS?.trim() || '';
+  if (rawTrustedOrigins) {
+    for (const entry of rawTrustedOrigins.split(',')) {
+      const trimmedEntry = entry.trim();
+      if (trimmedEntry) {
+        validateOriginUrl(trimmedEntry, 'TRUSTED_ORIGINS');
+      }
+    }
+  }
 
   const smtpHost = env.SMTP_HOST?.trim() || '';
   const smtpUser = env.SMTP_USER?.trim() || '';
@@ -264,6 +324,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ZenvoketEnvCon
   if (smtpHost && ((smtpUser && !smtpPass) || (!smtpUser && smtpPass))) {
     throw new Error('SMTP_USER and SMTP_PASS must both be configured when authenticating with SMTP');
   }
+
+  const explicitEmailFrom = env.EMAIL_FROM?.trim() || '';
+  const gmailUserAddress = isGmailSmtpHost(smtpHost) ? extractEmailAddress(smtpUser) : null;
+  const emailFrom =
+    explicitEmailFrom ||
+    (gmailUserAddress ? `Zenvoket <${gmailUserAddress}>` : 'Zenvoket <no-reply@zenvoket.dev>');
 
   const corsOrigins = parseCorsOrigins(env.CORS_ORIGINS, publicUrl);
   const trustedOrigins = parseOriginList(env.TRUSTED_ORIGINS, [
@@ -321,7 +387,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ZenvoketEnvCon
     smtpSecure: env.SMTP_SECURE === 'true',
     smtpUser,
     smtpPass,
-    emailFrom: env.EMAIL_FROM?.trim() || 'Zenvoket <no-reply@zenvoket.dev>',
+    emailFrom,
     otpExpiryMinutes: positiveInt(env.OTP_EXPIRY_MINUTES, 10),
     otpMaxAttempts: positiveInt(env.OTP_MAX_ATTEMPTS, 5),
     otpResendCooldownSeconds: positiveInt(env.OTP_RESEND_COOLDOWN_SECONDS, 60),
@@ -330,7 +396,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ZenvoketEnvCon
     githubClientId: env.GITHUB_CLIENT_ID?.trim() || '',
     githubClientSecret: env.GITHUB_CLIENT_SECRET?.trim() || '',
     serveFrontend: env.SERVE_FRONTEND === 'true',
-    disableDiskStore: env.Zenvoket_DISABLE_DISK_STORE === 'true',
+    disableDiskStore: env.ZENVOKET_DISABLE_DISK_STORE === 'true',
     enableSwagger: env.ENABLE_SWAGGER === 'true',
     enableSourceExport,
     sourceExportToken,

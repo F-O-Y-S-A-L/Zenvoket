@@ -337,6 +337,135 @@ describe('SSRF Protection & Header Redaction', () => {
     expect(landingAuthSource).toContain('Password strength');
   });
 
+  it('validates FRONTEND_URL, APP_URL, and TRUSTED_ORIGINS, aligns Gmail EMAIL_FROM, and verifies SMTP sendMail results safely', async () => {
+    const nodemailerMod = await import('nodemailer');
+    const { EmailService } = await import(
+      '../../apps/api/src/infrastructure/mail/email.service.ts'
+    );
+    const { loadConfig } = await import('../../packages/config/src/index.ts');
+
+    // Malformed FRONTEND_URL, APP_URL, and wildcard TRUSTED_ORIGINS fail fast
+    expect(() =>
+      loadConfig({ NODE_ENV: 'development', FRONTEND_URL: 'app.zenvoket.io' })
+    ).toThrow(/Invalid FRONTEND_URL/i);
+    expect(() =>
+      loadConfig({ NODE_ENV: 'development', APP_URL: 'ftp://api.zenvoket.io' })
+    ).toThrow(/Invalid APP_URL/i);
+    expect(() =>
+      loadConfig({ NODE_ENV: 'development', TRUSTED_ORIGINS: 'https://*.zenvoket.io' })
+    ).toThrow(/wildcard origins/i);
+
+    // Gmail SMTP aligns omitted EMAIL_FROM to authenticated SMTP_USER
+    const gmailCfg = loadConfig({
+      NODE_ENV: 'development',
+      SMTP_HOST: 'smtp.gmail.com',
+      SMTP_PORT: '587',
+      SMTP_USER: 'mailer@gmail.com',
+      SMTP_PASS: 'app-password-placeholder',
+    });
+    expect(gmailCfg.emailFrom).toBe('Zenvoket <mailer@gmail.com>');
+
+    // Verify accepted/rejected handling and safe logging (never log resetUrl, token, or password)
+    const loggedInfo: Array<Record<string, unknown>> = [];
+    const loggedError: Array<Record<string, unknown>> = [];
+    const loggedWarn: Array<Record<string, unknown>> = [];
+    const sentPayloads: Array<Record<string, unknown>> = [];
+    const secretToken = 'tok_super_secret_do_not_log_12345';
+    const resetUrl = `https://app.zenvoket.io/reset-password?token=${secretToken}`;
+
+    const mockSendMail = vi
+      .fn()
+      .mockImplementationOnce(async (payload: Record<string, unknown>) => {
+        sentPayloads.push(payload);
+        return {
+          messageId: '<msg-accepted@zenvoket.io>',
+          accepted: ['ada@example.com'],
+          rejected: [],
+          response: '250 2.0.0 OK',
+        };
+      })
+      .mockImplementationOnce(async (payload: Record<string, unknown>) => {
+        sentPayloads.push(payload);
+        return {
+          messageId: '<msg-rejected@zenvoket.io>',
+          accepted: [],
+          rejected: ['ada@example.com'],
+          response: '550 5.1.1 User unknown',
+        };
+      });
+
+    const createTransportSpy = vi
+      .spyOn(nodemailerMod.default, 'createTransport')
+      .mockReturnValue({ sendMail: mockSendMail } as never);
+
+    try {
+      const fakeConfig = {
+        smtpHost: 'smtp.gmail.com',
+        smtpPort: 587,
+        smtpSecure: false,
+        smtpUser: 'mailer@gmail.com',
+        smtpPass: 'smtp-secret-never-log',
+        emailFrom: 'Zenvoket <no-reply@zenvoket.dev>',
+        isProd: true,
+        otpExpiryMinutes: 10,
+        logger: {
+          info: (obj: Record<string, unknown>) => loggedInfo.push(obj),
+          error: (obj: Record<string, unknown>) => loggedError.push(obj),
+          warn: (obj: Record<string, unknown>) => loggedWarn.push(obj),
+        },
+      } as unknown as AppConfigService;
+
+      const svc = new EmailService(fakeConfig);
+
+      // Accepted case: aligns placeholder sender to Gmail account & logs safe metadata
+      await svc.sendPasswordResetEmail({
+        to: 'ada@example.com',
+        name: 'Ada',
+        resetUrl,
+        expiryMinutes: 60,
+      });
+
+      expect(sentPayloads[0].from).toBe('Zenvoket <mailer@gmail.com>');
+      expect(loggedWarn.length).toBe(1);
+      expect(loggedInfo).toEqual([
+        {
+          stage: 'smtp_send',
+          messageId: '<msg-accepted@zenvoket.io>',
+          acceptedCount: 1,
+          rejectedCount: 0,
+          response: '250 2.0.0 OK',
+        },
+      ]);
+
+      // Rejected case: throws and logs safe rejection details
+      await expect(
+        svc.sendPasswordResetEmail({
+          to: 'ada@example.com',
+          name: 'Ada',
+          resetUrl,
+          expiryMinutes: 60,
+        })
+      ).rejects.toThrow(/did not accept password reset recipient/i);
+
+      expect(loggedError).toEqual([
+        {
+          stage: 'smtp_send',
+          messageId: '<msg-rejected@zenvoket.io>',
+          acceptedCount: 0,
+          rejectedCount: 1,
+          response: '550 5.1.1 User unknown',
+        },
+      ]);
+
+      const allLogs = JSON.stringify({ loggedInfo, loggedError, loggedWarn });
+      expect(allLogs).not.toContain(secretToken);
+      expect(allLogs).not.toContain(resetUrl);
+      expect(allLogs).not.toContain('smtp-secret-never-log');
+    } finally {
+      createTransportSpy.mockRestore();
+    }
+  });
+
   it('ZenvoketClient ingests events, parses nested scheduling metadata, handles idempotent 200 vs 201, and maps API errors/timeouts', async () => {
     const calls: Array<{ url: string; init?: { method?: string; headers?: Record<string, string>; body?: string } }> = [];
     const mockFetch = vi

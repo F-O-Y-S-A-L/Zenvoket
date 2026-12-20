@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
+import { validateOriginUrl } from '@zenvoket/config';
 import { CryptoService } from '../../common/crypto.service.js';
 import { ApiDomainError } from '../../common/errors.js';
 import type { UserDoc } from '../../common/types.js';
@@ -390,39 +391,86 @@ export class AuthService {
   }
 
   private resolveFrontendBaseUrl(clientOrigin?: string): string {
-    const normalizeValidUrl = (candidate: string): string | null => {
-      if (!candidate) return null;
+    const tryParseOrigin = (candidate: string): string | null => {
+      const cleaned = candidate.trim();
+      if (!cleaned || cleaned.includes('*')) return null;
       try {
-        const parsed = new URL(candidate);
+        const parsed = new URL(cleaned);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+        if (!parsed.hostname || parsed.username || parsed.password) return null;
         return parsed.origin;
       } catch {
         return null;
       }
     };
 
-    const explicitFrontend = normalizeValidUrl((process.env.FRONTEND_URL || '').trim());
-    if (explicitFrontend) {
-      return explicitFrontend;
+    const rawTrustedOrigins = (process.env.TRUSTED_ORIGINS || '').trim();
+    if (rawTrustedOrigins) {
+      for (const entry of rawTrustedOrigins.split(',')) {
+        const trimmedEntry = entry.trim();
+        if (trimmedEntry) {
+          validateOriginUrl(trimmedEntry, 'TRUSTED_ORIGINS');
+        }
+      }
+    }
+
+    const rawFrontend = (process.env.FRONTEND_URL || '').trim();
+    if (rawFrontend) {
+      return validateOriginUrl(rawFrontend, 'FRONTEND_URL');
     }
 
     if (clientOrigin) {
-      const parsedOrigin = normalizeValidUrl(clientOrigin.trim());
+      const parsedOrigin = tryParseOrigin(clientOrigin);
       if (parsedOrigin && this.config.trustedOrigins.includes(parsedOrigin)) {
         return parsedOrigin;
       }
     }
 
-    const configuredBase = normalizeValidUrl(this.config.frontendUrl);
+    const rawAppUrl = (process.env.APP_URL || '').trim();
+    if (rawAppUrl) {
+      return validateOriginUrl(rawAppUrl, 'APP_URL');
+    }
+
+    const rawPublicUrl = (process.env.PUBLIC_URL || '').trim();
+    if (rawPublicUrl) {
+      return validateOriginUrl(rawPublicUrl, 'PUBLIC_URL');
+    }
+
+    const rawVercelUrl = (process.env.VERCEL_URL || '').trim();
+    if (rawVercelUrl) {
+      return validateOriginUrl(
+        `https://${rawVercelUrl.replace(/^https?:\/\//, '').replace(/\/+$/, '')}`,
+        'VERCEL_URL'
+      );
+    }
+
+    if (this.config.isProd) {
+      throw new Error(
+        'FRONTEND_URL (or APP_URL / PUBLIC_URL) must be configured as a valid http(s) origin in production for password reset links'
+      );
+    }
+
+    const configuredBase = this.config.frontendUrl
+      ? validateOriginUrl(this.config.frontendUrl, 'FRONTEND_URL')
+      : '';
     if (configuredBase) {
       return configuredBase;
     }
 
-    if (this.config.isProd) {
-      throw new Error('FRONTEND_URL or APP_URL must be configured in production for password reset links');
-    }
-
     return `http://localhost:${this.config.port}`;
+  }
+
+  private sanitizePasswordResetError(err: unknown, rawToken: string | null): string {
+    let message = err instanceof Error ? err.message : 'Password reset dispatch failed';
+    if (rawToken) {
+      message = message.split(rawToken).join('[REDACTED]');
+    }
+    message = message
+      .replace(/token=[^&\s]+/gi, 'token=[REDACTED]')
+      .replace(/https?:\/\/\S+\/reset-password\S*/gi, '[REDACTED_URL]')
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim();
+    return message.slice(0, 300) || 'Password reset dispatch failed';
   }
 
   async forgotPassword(dto: ForgotPasswordDto, clientOrigin?: string) {
@@ -430,10 +478,15 @@ export class AuthService {
     const user = await this.db.findUserByEmail(email);
 
     if (user && user.deletionStatus !== 'deleting' && !this.db.isUserRevokedOrDeleting(user.id)) {
+      let stage: 'resolve_url' | 'db_token' | 'smtp_send' = 'resolve_url';
       let createdTokenId: string | null = null;
+      let rawToken: string | null = null;
       try {
+        stage = 'resolve_url';
         const frontendBaseUrl = this.resolveFrontendBaseUrl(clientOrigin);
-        const rawToken = this.cryptoService.generateSecureToken(32);
+
+        stage = 'db_token';
+        rawToken = this.cryptoService.generateSecureToken(32);
         const tokenHash = this.cryptoService.hashOpaqueToken(rawToken);
         const expiryMinutes = 60;
         const expiresAt = new Date(Date.now() + expiryMinutes * 60 * 1000).toISOString();
@@ -447,6 +500,7 @@ export class AuthService {
         );
         createdTokenId = created.id;
 
+        stage = 'smtp_send';
         const resetUrl = `${frontendBaseUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
         await this.emailService.sendPasswordResetEmail({
           to: user.email,
@@ -458,9 +512,44 @@ export class AuthService {
         if (createdTokenId) {
           await this.db.deleteOneTimeTokenById('password_reset', createdTokenId).catch(() => undefined);
         }
+        const safeError = this.sanitizePasswordResetError(err, rawToken);
+        const errorCode =
+          err &&
+          typeof err === 'object' &&
+          'code' in err &&
+          typeof (err as { code?: unknown }).code === 'string'
+            ? (err as { code: string }).code
+            : undefined;
         this.config.logger.error(
-          { error: err instanceof Error ? err.message : 'Password reset dispatch failed' },
+          {
+            stage,
+            errorName: err instanceof Error ? err.name : 'UnknownError',
+            errorCode,
+            error: safeError,
+          },
           'Failed to process password reset email delivery'
+        );
+
+        if (stage === 'resolve_url') {
+          throw new ApiDomainError(
+            500,
+            'PasswordResetConfigurationError',
+            this.config.isProd
+              ? 'Password reset is temporarily unavailable due to a configuration error.'
+              : safeError
+          );
+        }
+        if (stage === 'db_token') {
+          throw new ApiDomainError(
+            500,
+            'PasswordResetStorageError',
+            'Unable to create a password reset request right now. Please try again later.'
+          );
+        }
+        throw new ApiDomainError(
+          503,
+          'PasswordResetEmailDeliveryError',
+          'Unable to send the password reset email right now. Please try again later.'
         );
       }
     }

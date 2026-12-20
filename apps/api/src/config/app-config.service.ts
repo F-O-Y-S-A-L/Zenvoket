@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import pino, { type Logger } from 'pino';
+import { pino, type Logger } from 'pino';
 import {
   loadConfig,
   parseOriginList,
@@ -46,7 +46,7 @@ export class AppConfigService {
     });
   }
 
-  get env(): ZenvoketEnvConfig {
+  get env(): HookRelayEnvConfig {
     return this.cfg;
   }
 
@@ -68,7 +68,9 @@ export class AppConfigService {
 
   get appUrl(): string {
     const dyn = (process.env.APP_URL || process.env.PUBLIC_URL || '').trim().replace(/\/+$/, '');
-    return dyn || this.cfg.publicUrl || `http://localhost:${this.cfg.port}`;
+    if (dyn) return dyn;
+    if (this.cfg.publicUrl) return this.cfg.publicUrl;
+    return this.isProd ? '' : `http://localhost:${this.cfg.port}`;
   }
 
   get publicUrl(): string {
@@ -77,7 +79,9 @@ export class AppConfigService {
 
   get frontendUrl(): string {
     const dyn = (process.env.FRONTEND_URL || '').trim().replace(/\/+$/, '');
-    return dyn || this.cfg.frontendUrl || this.appUrl;
+    if (dyn) return dyn;
+    if (this.cfg.frontendUrl) return this.cfg.frontendUrl;
+    return this.isProd ? '' : this.appUrl;
   }
 
   get corsOrigins(): string[] {
@@ -276,7 +280,7 @@ export class AppConfigService {
   }
 
   get disableDiskStore(): boolean {
-    return process.env.Zenvoket_DISABLE_DISK_STORE === 'true' || this.cfg.disableDiskStore;
+    return process.env.HOOKRELAY_DISABLE_DISK_STORE === 'true' || this.cfg.disableDiskStore;
   }
 
   get enableSwagger(): boolean {

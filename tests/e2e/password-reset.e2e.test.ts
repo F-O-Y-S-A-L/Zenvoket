@@ -50,6 +50,10 @@ describe('Email-Based Forgot Password & Reset Password E2E', () => {
   let emailService: EmailService;
 
   const prevFrontendUrl = process.env.FRONTEND_URL;
+  const prevAppUrl = process.env.APP_URL;
+  const prevPublicUrl = process.env.PUBLIC_URL;
+  const prevTrustedOrigins = process.env.TRUSTED_ORIGINS;
+  const prevNodeEnv = process.env.NODE_ENV;
 
   beforeAll(async () => {
     nest = await createNestTestingApp();
@@ -63,14 +67,26 @@ describe('Email-Based Forgot Password & Reset Password E2E', () => {
     nest.rateLimiter.resetForTesting();
     nest.deliveryEngine.resetForTesting();
     clearCapturedEmailsForTesting();
+    process.env.NODE_ENV = 'test';
     delete process.env.FRONTEND_URL;
+    delete process.env.APP_URL;
+    delete process.env.PUBLIC_URL;
+    delete process.env.TRUSTED_ORIGINS;
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
     vi.useRealTimers();
+    if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = prevNodeEnv;
     if (prevFrontendUrl === undefined) delete process.env.FRONTEND_URL;
     else process.env.FRONTEND_URL = prevFrontendUrl;
+    if (prevAppUrl === undefined) delete process.env.APP_URL;
+    else process.env.APP_URL = prevAppUrl;
+    if (prevPublicUrl === undefined) delete process.env.PUBLIC_URL;
+    else process.env.PUBLIC_URL = prevPublicUrl;
+    if (prevTrustedOrigins === undefined) delete process.env.TRUSTED_ORIGINS;
+    else process.env.TRUSTED_ORIGINS = prevTrustedOrigins;
   });
 
   afterAll(async () => {
@@ -257,13 +273,14 @@ describe('Email-Based Forgot Password & Reset Password E2E', () => {
       .expect(400);
   });
 
-  it('handles SMTP delivery failure cleanly without leaking tokens or account existence and cleans up orphaned reset tokens', async () => {
+  it('returns 503 on SMTP delivery failure, logs stage smtp_send safely, and cleans up orphaned reset tokens', async () => {
     const userRes = await registerVerifiedAccount(app, {
       name: 'Mail Fail User',
       email: 'mailfail@zenvoket.io',
       password: 'Password123',
     });
 
+    const loggerErrorSpy = vi.spyOn(nest.config.logger, 'error');
     const sendSpy = vi
       .spyOn(emailService, 'sendPasswordResetEmail')
       .mockRejectedValueOnce(new Error('SMTP connection refused'));
@@ -271,13 +288,16 @@ describe('Email-Based Forgot Password & Reset Password E2E', () => {
     const res = await request(app)
       .post('/api/v1/auth/forgot-password')
       .send({ email: 'mailfail@zenvoket.io' })
-      .expect(200);
+      .expect(503);
 
     expect(sendSpy).toHaveBeenCalledTimes(1);
-    expect(res.body).toEqual({
-      ok: true,
-      message: 'If an account matches that email, a password reset link has been sent.',
-    });
+    expect(res.body.error).toBe('PasswordResetEmailDeliveryError');
+    expect(JSON.stringify(res.body)).not.toContain('token=');
+
+    expect(loggerErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ stage: 'smtp_send' }),
+      'Failed to process password reset email delivery'
+    );
 
     // Orphaned unused reset token was cleaned up after email failure
     const presence = await store.inspectUserDataPresenceForTesting(
@@ -286,6 +306,174 @@ describe('Email-Based Forgot Password & Reset Password E2E', () => {
       []
     );
     expect(presence.passwordResetTokens).toBe(0);
+  });
+
+  it('fails with 500 and stage resolve_url when FRONTEND_URL is missing in production or Origin is untrusted, while keeping 200 for unknown emails', async () => {
+    const userRes = await registerVerifiedAccount(app, {
+      name: 'Prod Config User',
+      email: 'prodconfig@zenvoket.io',
+      password: 'Password123',
+    });
+
+    process.env.NODE_ENV = 'production';
+    delete process.env.FRONTEND_URL;
+    delete process.env.APP_URL;
+    delete process.env.PUBLIC_URL;
+
+    const loggerErrorSpy = vi.spyOn(nest.config.logger, 'error');
+
+    // Unknown email still gets generic 200 to prevent account enumeration
+    const unknownRes = await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .set('Origin', 'https://untrusted-attacker.example')
+      .send({ email: 'unknown-prod@zenvoket.io' })
+      .expect(200);
+    expect(unknownRes.body).toEqual({
+      ok: true,
+      message: 'If an account matches that email, a password reset link has been sent.',
+    });
+
+    // Existing account with missing FRONTEND_URL and untrusted Origin returns 500 and creates no token
+    const failRes = await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .set('Origin', 'https://untrusted-attacker.example')
+      .send({ email: 'prodconfig@zenvoket.io' })
+      .expect(500);
+
+    expect(failRes.body.error).toBe('PasswordResetConfigurationError');
+    expect(JSON.stringify(failRes.body)).not.toContain('untrusted-attacker.example');
+    expect(loggerErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ stage: 'resolve_url' }),
+      'Failed to process password reset email delivery'
+    );
+
+    const presence = await store.inspectUserDataPresenceForTesting(
+      userRes.body.user.id,
+      'prodconfig@zenvoket.io',
+      []
+    );
+    expect(presence.passwordResetTokens).toBe(0);
+
+    // Invalid FRONTEND_URL fails cleanly at resolve_url stage
+    process.env.FRONTEND_URL = 'not-a-valid-url';
+    await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .send({ email: 'prodconfig@zenvoket.io' })
+      .expect(500);
+
+    // With valid production FRONTEND_URL, untrusted Origin is strictly ignored
+    process.env.FRONTEND_URL = 'https://dashboard.zenvoket.io';
+    const internalTransporter = (
+      emailService as unknown as {
+        getTransporter: () => { sendMail: (opts: Record<string, unknown>) => Promise<unknown> };
+      }
+    ).getTransporter();
+    let capturedProdMailText = '';
+    vi.spyOn(internalTransporter, 'sendMail').mockImplementationOnce(
+      async (opts: Record<string, unknown>) => {
+        capturedProdMailText = String(opts.text || '');
+        return {
+          messageId: '<msg-prod-ok@zenvoket.io>',
+          accepted: ['prodconfig@zenvoket.io'],
+          rejected: [],
+          response: '250 2.0.0 OK',
+        };
+      }
+    );
+
+    await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .set('Origin', 'https://untrusted-attacker.example')
+      .send({ email: 'prodconfig@zenvoket.io' })
+      .expect(200);
+
+    const match = capturedProdMailText.match(/https?:\/\/[^\s]+\/reset-password\?token=([^\s]+)/);
+    expect(match?.[0]).toBeTruthy();
+    expect(match![0].startsWith('https://dashboard.zenvoket.io/reset-password?token=')).toBe(true);
+    expect(match![0]).not.toContain('untrusted-attacker.example');
+  });
+
+  it('returns 503 and cleans up token when SMTP rejects the recipient, and succeeds with safe logs when accepted', async () => {
+    const userRes = await registerVerifiedAccount(app, {
+      name: 'Recipient Check User',
+      email: 'recipient@zenvoket.io',
+      password: 'Password123',
+    });
+
+    process.env.FRONTEND_URL = 'https://app.zenvoket.io';
+
+    const internalTransporter = (
+      emailService as unknown as {
+        getTransporter: () => { sendMail: (opts: unknown) => Promise<unknown> };
+      }
+    ).getTransporter();
+
+    const loggerInfoSpy = vi.spyOn(nest.config.logger, 'info');
+    const loggerErrorSpy = vi.spyOn(nest.config.logger, 'error');
+    const sendMailSpy = vi
+      .spyOn(internalTransporter, 'sendMail')
+      .mockResolvedValueOnce({
+        messageId: '<msg-rej-1@zenvoket.io>',
+        accepted: [],
+        rejected: ['recipient@zenvoket.io'],
+        response: '550 5.1.1 Mailbox unavailable',
+      })
+      .mockResolvedValueOnce({
+        messageId: '<msg-ok-1@zenvoket.io>',
+        accepted: ['recipient@zenvoket.io'],
+        rejected: [],
+        response: '250 2.0.0 OK',
+      });
+
+    // 1. Rejected recipient returns 503 and deletes orphaned token
+    const rejectedRes = await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .send({ email: 'recipient@zenvoket.io' })
+      .expect(503);
+
+    expect(sendMailSpy).toHaveBeenCalledTimes(1);
+    expect(rejectedRes.body.error).toBe('PasswordResetEmailDeliveryError');
+    expect(loggerErrorSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stage: 'smtp_send',
+        messageId: '<msg-rej-1@zenvoket.io>',
+        acceptedCount: 0,
+        rejectedCount: 1,
+      }),
+      expect.any(String)
+    );
+    const presenceAfterReject = await store.inspectUserDataPresenceForTesting(
+      userRes.body.user.id,
+      'recipient@zenvoket.io',
+      []
+    );
+    expect(presenceAfterReject.passwordResetTokens).toBe(0);
+
+    // 2. Accepted recipient returns 200 and logs safe metadata without token or resetUrl
+    clearCapturedEmailsForTesting();
+    await request(app)
+      .post('/api/v1/auth/forgot-password')
+      .send({ email: 'recipient@zenvoket.io' })
+      .expect(200);
+
+    const { token: rawToken, resetUrl } = extractResetLinkFromLatestEmail('recipient@zenvoket.io');
+    expect(loggerInfoSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        stage: 'smtp_send',
+        messageId: '<msg-ok-1@zenvoket.io>',
+        acceptedCount: 1,
+        rejectedCount: 0,
+        response: '250 2.0.0 OK',
+      }),
+      expect.any(String)
+    );
+
+    const loggedBlob = JSON.stringify({
+      info: loggerInfoSpy.mock.calls,
+      error: loggerErrorSpy.mock.calls,
+    });
+    expect(loggedBlob).not.toContain(rawToken);
+    expect(loggedBlob).not.toContain(resetUrl);
   });
 
   it('enforces per-email and per-IP rate limiting on forgot-password and reset-password endpoints', async () => {

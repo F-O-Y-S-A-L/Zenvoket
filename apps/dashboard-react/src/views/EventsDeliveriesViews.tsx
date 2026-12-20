@@ -5,23 +5,20 @@ import {
   AlertTriangle,
   ArrowLeft,
   Ban,
-  CheckCircle2,
   Clock,
-  Eye,
-  Lightbulb,
   Pause,
   Play,
   Plus,
-  Radio,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
   X,
-  XCircle,
 } from 'lucide-react';
 import { apiRequest, subscribeWorkspaceStream } from '../api';
 import {
+  ActionMenu,
+  type ActionMenuItem,
   Button,
   Card,
   CardHeader,
@@ -29,12 +26,16 @@ import {
   CopyButton,
   EmptyState,
   FieldLabel,
+  formatFullTimestamp,
+  formatRelativeTime,
   inputBaseClass,
   JsonViewer,
+  Modal,
   PageHeader,
   SegmentedControl,
   SkeletonRows,
   StatusText,
+  truncateId,
 } from '../components/UiPrimitives';
 import type {
   DeliveryAttemptItem,
@@ -82,102 +83,102 @@ function diagnoseDeliveryFailure(params: {
 
   if (lower.includes('local development agent is offline')) {
     return {
-      title: 'Local Development Agent Offline',
-      cause: 'This endpoint uses Local Agent mode, and no authenticated agent heartbeat was received in the last 30 seconds.',
+      title: 'Local agent offline',
+      cause: 'No authenticated agent heartbeat was received in the last 30 seconds.',
       solutions: [
-        'Start the Zenvoket Local Agent CLI (`node scripts/local-agent.mjs --token hra_... --target http://localhost:4000/webhooks`).',
-        'Verify your local dev server is listening on the configured localhost port.',
-        'Once the agent connects, click Retry Now or Replay Delivery.',
+        'Start the Local Agent CLI pointing at your local server.',
+        'Verify your local server is listening on the configured port.',
+        'Once connected, click Retry now or Replay.',
       ],
     };
   }
 
   if (lower.includes('ssrf') || lower.includes('blocked') || lower.includes('redirect')) {
     return {
-      title: 'Blocked by SSRF Outbound Policy',
-      cause: err || 'Destination resolved to a private/loopback IP or attempted an HTTP redirect.',
+      title: 'Blocked by outbound policy',
+      cause: err || 'Destination resolved to a private IP or returned a redirect.',
       solutions: [
-        'Ensure the destination uses HTTPS and resolves to a public IP address.',
-        'Do not return 3xx redirects from webhook receivers — return 2xx directly.',
-        'For localhost testing, switch to a Local Agent endpoint or HTTPS tunnel.',
+        'Ensure the destination uses HTTPS and resolves to a public IP.',
+        'Return HTTP 2xx directly instead of 3xx redirects.',
+        'For localhost testing, use Local Agent mode or an HTTPS tunnel.',
       ],
     };
   }
 
   if (lower.includes('circuit breaker')) {
     return {
-      title: 'Endpoint Circuit Breaker Open',
+      title: 'Circuit breaker open',
       cause: err,
       solutions: [
-        'This endpoint accumulated 5+ consecutive failures and is temporarily paused to protect your worker pool.',
-        'Fix the downstream error shown in previous attempts.',
-        'Wait for the half-open probe window or use Replay Delivery once the receiver is healthy.',
+        'This endpoint accumulated 5+ consecutive failures and is temporarily paused.',
+        'Fix the downstream error shown in recent attempts.',
+        'Wait for the probe window or click Replay once the receiver is healthy.',
       ],
     };
   }
 
   if (status === 401 || status === 403) {
     return {
-      title: `Authorization Rejected (HTTP ${status})`,
-      cause: err || 'The destination server rejected the webhook request as unauthorized.',
+      title: `Authorization rejected (HTTP ${status})`,
+      cause: err || 'The destination rejected the webhook request as unauthorized.',
       solutions: [
-        'Verify your receiver uses `@zenvoket/sdk-node` `constructEvent()` with the endpoint `whsec_...` secret.',
-        'If you rotated the signing secret recently, pass `[primarySecret, previousSecret]` during the grace window.',
+        'Verify your receiver checks signatures using the endpoint signing secret.',
+        'During secret rotation, accept both current and previous secrets.',
       ],
     };
   }
 
   if (status === 404 || status === 405) {
     return {
-      title: `Route or Method Mismatch (HTTP ${status})`,
-      cause: err || 'The destination path does not exist or does not accept HTTP POST requests.',
+      title: `Route or method mismatch (HTTP ${status})`,
+      cause: err || 'The destination path does not exist or rejects HTTP POST.',
       solutions: [
-        `Confirm "${endpoint?.url || 'your endpoint URL'}" matches your application's POST webhook route.`,
-        'Use Test Connection in Endpoint Settings to confirm route reachability.',
+        `Confirm "${endpoint?.url || 'your endpoint URL'}" matches your POST webhook route.`,
+        'Use Send Test from the endpoint page to verify reachability.',
       ],
     };
   }
 
   if (status === 408 || lower.includes('timed out') || lower.includes('timeout')) {
     return {
-      title: 'Request Timeout Exceeded',
+      title: 'Request timeout',
       cause: err || `Receiver did not respond within ${endpoint?.timeoutMs ?? 5000}ms.`,
       solutions: [
-        'Return HTTP 200/202 immediately upon validating the signature and enqueue heavy work asynchronously.',
-        `Or increase the endpoint timeout (currently ${endpoint?.timeoutMs ?? 5000}ms) in Endpoint Settings.`,
+        'Return HTTP 200/202 immediately after signature validation and process asynchronously.',
+        `Increase the endpoint timeout (currently ${endpoint?.timeoutMs ?? 5000}ms) in settings.`,
       ],
     };
   }
 
   if (status === 429 || lower.includes('rate limit')) {
     return {
-      title: 'Rate Limit Throttled (HTTP 429)',
+      title: 'Rate limited (HTTP 429)',
       cause: err || 'Receiver or endpoint rate limit prevented delivery.',
       solutions: [
-        'Lower the endpoint Rate Limit (/min) or Max Concurrency in Endpoint Configuration.',
-        'Automatic exponential backoff with jitter will retry when the cooldown ends.',
+        'Lower the endpoint rate limit or max concurrency in endpoint settings.',
+        'Automatic backoff will retry after the cooldown.',
       ],
     };
   }
 
   if (status !== null && status >= 500) {
     return {
-      title: `Downstream Server Error (HTTP ${status})`,
+      title: `Downstream server error (HTTP ${status})`,
       cause: err || `Receiver returned HTTP ${status}.`,
       solutions: [
-        'Inspect the Response Body preview below for stack traces or validation messages from your receiver.',
-        'Fix the handler bug and click Retry Now or Replay Delivery.',
+        'Inspect the response body in Attempt Logs for details.',
+        'Fix the handler error and click Retry now or Replay.',
       ],
     };
   }
 
   if (err) {
     return {
-      title: 'Delivery Failure',
+      title: 'Delivery failure',
       cause: err,
       solutions: [
-        'Inspect the attempt details and response headers/body below.',
-        'Verify your destination server is reachable over HTTPS and returns HTTP 2xx.',
+        'Inspect the attempt details in Attempt Logs.',
+        'Verify the destination is reachable over HTTPS and returns HTTP 2xx.',
       ],
     };
   }
@@ -218,7 +219,7 @@ export function EventsExplorerView({
   const [evType, setEvType] = useState('order.created');
   const [idempKey, setIdempKey] = useState('');
   const [evData, setEvData] = useState(
-    '{\n  "orderId": "ord_123",\n  "amount": 1500,\n  "currency": "BDT"\n}'
+    '{\n  "orderId": "ord_123",\n  "amount": 1500,\n  "currency": "USD"\n}'
   );
   const [composerError, setComposerError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -362,7 +363,6 @@ export function EventsExplorerView({
     return unsubscribe;
   }, [workspace.id, matchesActiveFilters]);
 
-  // Fallback periodic sync ONLY while SSE stream is disconnected and Live is enabled
   useEffect(() => {
     if (!liveEnabled || streamStatus !== 'disconnected') return;
     const timer = setInterval(() => {
@@ -406,7 +406,7 @@ export function EventsExplorerView({
     {
       type: 'order.created',
       idemp: 'ord_123_created',
-      data: { orderId: 'ord_123', customerId: 'cust_42', amount: 1500, currency: 'BDT', status: 'pending' },
+      data: { orderId: 'ord_123', customerId: 'cust_42', amount: 1500, currency: 'USD', status: 'pending' },
     },
     {
       type: 'order.updated',
@@ -439,11 +439,11 @@ export function EventsExplorerView({
     try {
       parsedData = JSON.parse(evData);
       if (!parsedData || typeof parsedData !== 'object' || Array.isArray(parsedData)) {
-        setComposerError('JSON Data must be a JSON object (e.g. {"orderId": "ord_123"}).');
+        setComposerError('Payload must be a JSON object (e.g. {"orderId": "ord_123"}).');
         return;
       }
     } catch {
-      setComposerError('Invalid JSON syntax in Event Data.');
+      setComposerError('Invalid JSON syntax.');
       onNotify('error', 'Invalid JSON payload');
       return;
     }
@@ -464,14 +464,14 @@ export function EventsExplorerView({
       if (res.scheduling.matchedEndpoints === 0) {
         onNotify(
           'info',
-          res.deduplicated ? 'Idempotent replay returned (0 endpoints matched)' : 'Event recorded (0 endpoints matched)',
-          `Event ${res.eventId} was saved, but no enabled endpoint subscribes to "${evType.trim()}" or "*".`
+          res.deduplicated ? 'Idempotent replay (0 endpoints matched)' : 'Event saved (0 endpoints matched)',
+          `No enabled endpoint subscribes to "${evType.trim()}".`
         );
       } else {
         onNotify(
           res.deduplicated ? 'info' : 'success',
-          res.deduplicated ? 'Idempotent replay returned' : 'Event ingested atomically',
-          `Event ${res.eventId} · ${res.scheduling.matchedEndpoints} endpoint(s) scheduled`
+          res.deduplicated ? 'Idempotent replay returned' : 'Event ingested',
+          `${res.scheduling.matchedEndpoints} endpoint(s) scheduled`
         );
       }
       setComposerOpen(false);
@@ -486,64 +486,73 @@ export function EventsExplorerView({
     }
   };
 
+  const liveDotClass = !liveEnabled
+    ? 'bg-[#A1A1AA]'
+    : streamStatus === 'connected'
+      ? 'bg-[#16A34A] dark:bg-[#22C55E]'
+      : 'bg-[#D97706] dark:bg-[#F59E0B]';
+
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Live Event Explorer"
-        description={
-          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span>Real-time event log with payload inspection and endpoint delivery tracking</span>
-            <span aria-hidden="true">·</span>
-            <span
-              className={`inline-flex items-center gap-1.5 font-mono text-xs ${
-                !liveEnabled
-                  ? 'text-[#71717A]'
-                  : streamStatus === 'connected'
-                    ? 'text-[#059669] dark:text-[#10B981]'
-                    : 'text-[#D97706] dark:text-[#F59E0B]'
-              }`}
-            >
-              <Radio className="w-3.5 h-3.5" />
-              {!liveEnabled
-                ? 'Stream Paused'
-                : streamStatus === 'connected'
-                  ? 'Live Stream Connected'
-                  : streamStatus === 'connecting'
-                    ? 'Connecting Stream...'
-                    : 'Reconnecting (Syncing)...'}
-            </span>
-          </span>
-        }
+        title="Events"
+        description="Inspect ingested payloads and their outbound webhook deliveries."
         actions={
           <>
-            <Button type="button" variant="secondary" size="sm" onClick={handleToggleLive}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleToggleLive}
+              title={
+                !liveEnabled
+                  ? 'Live stream paused'
+                  : streamStatus === 'connected'
+                    ? 'Live stream connected'
+                    : streamStatus === 'connecting'
+                      ? 'Connecting...'
+                      : 'Reconnecting...'
+              }
+            >
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${liveDotClass}`} aria-hidden="true" />
               {liveEnabled ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
               {liveEnabled
-                ? 'Pause Live'
+                ? 'Pause live'
                 : bufferedEvents.length > 0
-                  ? `Resume (${bufferedEvents.length} new)`
-                  : 'Resume Live'}
+                  ? `Resume (${bufferedEvents.length})`
+                  : 'Resume'}
             </Button>
-            <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Refresh events"
+              onClick={() => void load()}
+            >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
             </Button>
             <Button
               type="button"
               variant="primary"
               size="sm"
-              onClick={() => setComposerOpen((v) => !v)}
+              onClick={() => {
+                setComposerError(null);
+                setComposerOpen(true);
+              }}
             >
               <Plus className="w-3.5 h-3.5" />
-              {composerOpen ? 'Close Composer' : 'Ingest Event'}
+              Send event
             </Button>
           </>
         }
       />
 
       {loadError && (
-        <div className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#EF4444] flex items-center justify-between gap-3">
-          <span>Unable to load workspace events: {loadError}</span>
+        <div
+          role="alert"
+          className="rounded-lg border border-[#DC2626]/30 bg-[#DC2626]/5 px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#F87171] flex items-center justify-between gap-3"
+        >
+          <span>Unable to load events: {loadError}</span>
           <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
             Retry
           </Button>
@@ -551,137 +560,49 @@ export function EventsExplorerView({
       )}
 
       {!liveEnabled && bufferedEvents.length > 0 && (
-        <div className="rounded-lg border border-[#8B5CF6]/40 bg-[#8B5CF6]/10 px-4 py-2 text-xs text-[#09090B] dark:text-[#FAFAFA] flex items-center justify-between gap-3">
+        <div className="rounded-lg border border-[#E4E4E7] dark:border-[#27272A] bg-[#F4F4F5] dark:bg-[#18181B] px-4 py-2 text-xs text-[#09090B] dark:text-[#FAFAFA] flex items-center justify-between gap-3">
           <span>
-            {bufferedEvents.length} new event{bufferedEvents.length === 1 ? '' : 's'} received while stream was paused.
+            {bufferedEvents.length} new event{bufferedEvents.length === 1 ? '' : 's'} received while paused.
           </span>
           <Button type="button" variant="primary" size="sm" onClick={handleToggleLive}>
-            Flush & Resume Live
+            Show new events
           </Button>
         </div>
       )}
 
-      {composerOpen && (
-        <Card className="border-[#8B5CF6]/40">
-          <CardHeader
-            title="Manual Event Composer"
-            description="Sends a POST /api/v1/events ingestion request; Zenvoket fans out signed webhooks to matching enabled endpoints"
-            actions={
-              <span className="text-xs font-mono text-[#71717A] dark:text-[#A1A1AA]">
-                POST /api/v1/events
-              </span>
-            }
-          />
-          <form onSubmit={handleIngest} className="p-5 space-y-4">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-[#71717A] dark:text-[#A1A1AA]">Sample payloads:</span>
-              {EVENT_PRESETS.map((preset) => (
-                <button
-                  key={preset.type}
-                  type="button"
-                  onClick={() => applyEventPreset(preset)}
-                  className={`px-2.5 py-1 rounded-md border font-mono transition-colors cursor-pointer ${
-                    evType === preset.type
-                      ? 'border-[#8B5CF6] bg-[#8B5CF6]/10 text-[#8B5CF6]'
-                      : 'border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#09090B] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA]'
-                  }`}
-                >
-                  {preset.type}
-                </button>
-              ))}
-            </div>
-            <div className="grid sm:grid-cols-2 gap-4">
-              <div>
-                <FieldLabel htmlFor="composer-type">Event Type</FieldLabel>
-                <input
-                  id="composer-type"
-                  type="text"
-                  required
-                  value={evType}
-                  onChange={(e) => setEvType(e.target.value)}
-                  className={`${inputBaseClass} font-mono`}
-                />
-              </div>
-              <div>
-                <FieldLabel htmlFor="composer-idemp">Idempotency-Key (Optional)</FieldLabel>
-                <input
-                  id="composer-idemp"
-                  type="text"
-                  value={idempKey}
-                  onChange={(e) => setIdempKey(e.target.value)}
-                  placeholder="ord_123_created"
-                  className={`${inputBaseClass} font-mono`}
-                />
-              </div>
-            </div>
-            <div>
-              <FieldLabel htmlFor="composer-json">JSON Data</FieldLabel>
-              <textarea
-                id="composer-json"
-                rows={5}
-                value={evData}
-                onChange={(e) => {
-                  setEvData(e.target.value);
-                  if (composerError) setComposerError(null);
-                }}
-                className={`${inputBaseClass} font-mono text-xs`}
-              />
-            </div>
-            {composerError && (
-              <div className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-3.5 py-2 text-xs text-[#DC2626] dark:text-[#EF4444]">
-                {composerError}
-              </div>
-            )}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-                {endpoints.filter((ep) => ep.status === 'enabled').length} enabled endpoint(s) in workspace.
-              </p>
-              <div className="flex items-center gap-3">
-                <Button type="button" variant="ghost" onClick={() => setComposerOpen(false)}>
-                  Cancel
-                </Button>
-                <Button type="submit" variant="primary" disabled={submitting}>
-                  <Send className="w-3.5 h-3.5" />
-                  {submitting ? 'Ingesting...' : 'Send Event'}
-                </Button>
-              </div>
-            </div>
-          </form>
-        </Card>
-      )}
-
       {/* Filter Bar */}
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2.5">
         <div className="relative flex-1 min-w-[220px]">
           <Search className="w-4 h-4 text-[#71717A] absolute left-3 top-2.5" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search event ID, type, idempotency key, or payload..."
+            placeholder="Search ID, type, idempotency key, or payload..."
             className={`${inputBaseClass} pl-9`}
           />
         </div>
-        <input
-          type="text"
-          value={typeFilter}
-          onChange={(e) => setTypeFilter(e.target.value)}
-          placeholder="Exact type filter..."
-          className={`${inputBaseClass} font-mono w-full sm:w-44`}
-        />
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
           aria-label="Filter by event status"
           className={`${inputBaseClass} w-full sm:w-40`}
         >
-          <option value="">All Statuses</option>
+          <option value="">All statuses</option>
           <option value="accepted">Accepted</option>
           <option value="processing">Processing</option>
           <option value="delivered">Delivered</option>
-          <option value="partial_failure">Partial Failure</option>
+          <option value="partial_failure">Partial failure</option>
           <option value="failed">Failed</option>
         </select>
+        <input
+          type="text"
+          value={typeFilter}
+          onChange={(e) => setTypeFilter(e.target.value)}
+          placeholder="Event type"
+          aria-label="Filter by exact event type"
+          className={`${inputBaseClass} font-mono w-full sm:w-40`}
+        />
         <SegmentedControl
           value={dateRange}
           onChange={setDateRange}
@@ -699,7 +620,7 @@ export function EventsExplorerView({
         )}
       </div>
 
-      {/* Main Table + Live Inspector Split View */}
+      {/* Main Table + Split Inspector */}
       <div className="grid xl:grid-cols-12 gap-6 items-start">
         <div className={selectedEvent ? 'xl:col-span-7 min-w-0' : 'xl:col-span-12 min-w-0'}>
           <Card className="overflow-hidden">
@@ -708,26 +629,25 @@ export function EventsExplorerView({
             ) : filteredEvents.length === 0 ? (
               <EmptyState
                 icon={Send}
-                title={hasActiveFilters ? 'No events match your filters' : 'No events recorded yet'}
+                title={hasActiveFilters ? 'No matching events' : 'No events yet'}
                 description={
                   hasActiveFilters
-                    ? 'Adjust your search query, status filter, or date window.'
-                    : 'Ingest an event from your application API key or click Ingest Event above to test live streaming.'
+                    ? 'Adjust your search, status filter, or time range.'
+                    : 'Send an event via API key or click Send event above.'
                 }
-                actionLabel={hasActiveFilters ? 'Clear Filters' : 'Open Composer'}
+                actionLabel={hasActiveFilters ? 'Clear filters' : 'Send event'}
                 onAction={hasActiveFilters ? clearFilters : () => setComposerOpen(true)}
               />
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
-                  <thead className="text-xs text-[#71717A] dark:text-[#A1A1AA] border-b border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#101014]">
+                  <thead className="text-xs text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
                     <tr>
-                      <th className="py-2.5 px-4 font-medium">Event ID</th>
-                      <th className="py-2.5 px-4 font-medium">Event Type</th>
+                      <th className="py-2.5 px-5 font-medium">Event ID</th>
+                      <th className="py-2.5 px-4 font-medium">Type</th>
                       <th className="py-2.5 px-4 font-medium">Status</th>
                       <th className="py-2.5 px-4 font-medium text-right">Size</th>
-                      <th className="py-2.5 px-4 font-medium text-right">Timestamp</th>
-                      <th className="py-2.5 px-4 font-medium text-right">Inspect</th>
+                      <th className="py-2.5 px-5 font-medium text-right">Time</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
@@ -739,42 +659,35 @@ export function EventsExplorerView({
                           onClick={() => setInspectedId(active ? null : ev.id)}
                           className={`cursor-pointer transition-colors ${
                             active
-                              ? 'bg-[#8B5CF6]/10'
-                              : 'hover:bg-[#F4F4F5]/70 dark:hover:bg-[#1C1C22]/60'
+                              ? 'bg-[#F4F4F5] dark:bg-[#18181B]'
+                              : 'hover:bg-[#F4F4F5]/60 dark:hover:bg-[#18181B]/60'
                           }`}
                         >
-                          <td className="py-3 px-4 font-mono text-xs text-[#8B5CF6] whitespace-nowrap">
-                            {ev.id}
+                          <td
+                            className="py-3 px-5 font-mono text-xs text-[#52525B] dark:text-[#A1A1AA] whitespace-nowrap"
+                            title={ev.id}
+                          >
+                            {truncateId(ev.id)}
                           </td>
                           <td className="py-3 px-4 font-mono text-xs text-[#09090B] dark:text-[#FAFAFA] whitespace-nowrap">
                             <div>{ev.type}</div>
                             {ev.idempotencyKey && (
-                              <div className="text-[11px] text-[#71717A] truncate max-w-[160px]">
-                                key: {ev.idempotencyKey}
+                              <div className="text-[11px] text-[#71717A] truncate max-w-[180px]">
+                                {ev.idempotencyKey}
                               </div>
                             )}
                           </td>
                           <td className="py-3 px-4">
                             <StatusText status={ev.status} />
                           </td>
-                          <td className="py-3 px-4 font-mono text-xs tabular-nums text-[#52525B] dark:text-[#A1A1AA] text-right whitespace-nowrap">
+                          <td className="py-3 px-4 font-mono text-xs tabular-nums text-[#71717A] text-right whitespace-nowrap">
                             {ev.payloadSizeBytes} B
                           </td>
-                          <td className="py-3 px-4 font-mono text-xs text-[#71717A] dark:text-[#A1A1AA] text-right whitespace-nowrap">
-                            {new Date(ev.createdAt).toLocaleTimeString()}
-                          </td>
-                          <td className="py-3 px-4 text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onSelectEvent(ev.id);
-                              }}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-[#8B5CF6] hover:text-[#7C3AED] cursor-pointer"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              Details
-                            </button>
+                          <td
+                            className="py-3 px-5 font-mono text-xs text-[#71717A] text-right whitespace-nowrap"
+                            title={formatFullTimestamp(ev.createdAt)}
+                          >
+                            {formatRelativeTime(ev.createdAt)}
                           </td>
                         </tr>
                       );
@@ -788,7 +701,7 @@ export function EventsExplorerView({
           {nextCursor && (
             <div className="mt-4 flex justify-center">
               <Button type="button" variant="secondary" size="sm" onClick={() => void load(nextCursor)}>
-                Load Older Events
+                Load older events
               </Button>
             </div>
           )}
@@ -799,14 +712,17 @@ export function EventsExplorerView({
             <Card className="p-5 space-y-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2 flex-wrap">
+                  <div className="flex items-center gap-2.5 flex-wrap">
                     <h2 className="text-sm font-mono font-semibold text-[#09090B] dark:text-[#FAFAFA]">
                       {selectedEvent.type}
                     </h2>
                     <StatusText status={selectedEvent.status} />
                   </div>
-                  <p className="text-xs font-mono text-[#71717A] mt-1 break-all">
-                    {selectedEvent.id} · {new Date(selectedEvent.createdAt).toLocaleString()}
+                  <p
+                    className="text-xs font-mono text-[#71717A] mt-1 truncate"
+                    title={formatFullTimestamp(selectedEvent.createdAt)}
+                  >
+                    {truncateId(selectedEvent.id)} · {formatRelativeTime(selectedEvent.createdAt)}
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -816,7 +732,7 @@ export function EventsExplorerView({
                     size="sm"
                     onClick={() => onSelectEvent(selectedEvent.id)}
                   >
-                    Full Page
+                    Open details
                   </Button>
                   <button
                     type="button"
@@ -843,12 +759,12 @@ export function EventsExplorerView({
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <h3 className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                    Associated Endpoint Deliveries ({inspectedDeliveries.length})
+                    Deliveries ({inspectedDeliveries.length})
                   </h3>
                   <button
                     type="button"
                     onClick={() => void loadInspectedDeliveries(selectedEvent.id)}
-                    className="text-[11px] text-[#8B5CF6] hover:underline cursor-pointer"
+                    className="text-[11px] font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
                   >
                     Refresh
                   </button>
@@ -868,14 +784,14 @@ export function EventsExplorerView({
                         onClick={() =>
                           onSelectDelivery ? onSelectDelivery(d.id) : onSelectEvent(selectedEvent.id)
                         }
-                        className="w-full text-left px-3 py-2.5 hover:bg-[#F4F4F5] dark:hover:bg-[#1C1C22] flex items-center justify-between gap-3 transition-colors cursor-pointer"
+                        className="w-full text-left px-3 py-2.5 hover:bg-[#F4F4F5] dark:hover:bg-[#18181B] flex items-center justify-between gap-3 transition-colors cursor-pointer"
                       >
                         <div className="min-w-0">
                           <p className="text-xs font-mono text-[#09090B] dark:text-[#FAFAFA] truncate">
                             {endpointUrlById.get(d.endpointId) || d.endpointId}
                           </p>
                           <p className="text-[11px] font-mono text-[#71717A] mt-0.5">
-                            {d.id} · Attempts {d.attemptCount}/{d.maxAttempts}
+                            {truncateId(d.id)} · {d.attemptCount}/{d.maxAttempts} attempts
                             {d.lastHttpStatus ? ` · HTTP ${d.lastHttpStatus}` : ''}
                           </p>
                         </div>
@@ -889,6 +805,91 @@ export function EventsExplorerView({
           </div>
         )}
       </div>
+
+      {/* Send Event Modal */}
+      <Modal
+        open={composerOpen}
+        title="Send event"
+        description="Posts an event to POST /api/v1/events and dispatches signed webhooks to matching endpoints."
+        maxWidthClass="max-w-xl"
+        onClose={() => setComposerOpen(false)}
+      >
+        <form onSubmit={handleIngest} className="space-y-4">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className="text-[#71717A] mr-1">Presets:</span>
+            {EVENT_PRESETS.map((preset) => (
+              <button
+                key={preset.type}
+                type="button"
+                onClick={() => applyEventPreset(preset)}
+                className={`px-2.5 py-1 rounded-md border font-mono transition-colors cursor-pointer ${
+                  evType === preset.type
+                    ? 'border-[#09090B] dark:border-[#FAFAFA] bg-[#F4F4F5] dark:bg-[#18181B] text-[#09090B] dark:text-[#FAFAFA]'
+                    : 'border-[#E4E4E7] dark:border-[#27272A] text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA]'
+                }`}
+              >
+                {preset.type}
+              </button>
+            ))}
+          </div>
+          <div className="grid sm:grid-cols-2 gap-4">
+            <div>
+              <FieldLabel htmlFor="composer-type">Event type</FieldLabel>
+              <input
+                id="composer-type"
+                type="text"
+                required
+                value={evType}
+                onChange={(e) => setEvType(e.target.value)}
+                className={`${inputBaseClass} font-mono`}
+              />
+            </div>
+            <div>
+              <FieldLabel htmlFor="composer-idemp">Idempotency key (optional)</FieldLabel>
+              <input
+                id="composer-idemp"
+                type="text"
+                value={idempKey}
+                onChange={(e) => setIdempKey(e.target.value)}
+                placeholder="ord_123_created"
+                className={`${inputBaseClass} font-mono`}
+              />
+            </div>
+          </div>
+          <div>
+            <FieldLabel htmlFor="composer-json">JSON payload</FieldLabel>
+            <textarea
+              id="composer-json"
+              rows={6}
+              value={evData}
+              onChange={(e) => {
+                setEvData(e.target.value);
+                if (composerError) setComposerError(null);
+              }}
+              className={`${inputBaseClass} font-mono text-xs`}
+            />
+          </div>
+          {composerError && (
+            <p role="alert" className="text-xs text-[#DC2626] dark:text-[#F87171]">
+              {composerError}
+            </p>
+          )}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <span className="text-xs text-[#71717A]">
+              {endpoints.filter((ep) => ep.status === 'enabled').length} enabled endpoint(s)
+            </span>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="secondary" onClick={() => setComposerOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" disabled={submitting}>
+                <Send className="w-3.5 h-3.5" />
+                {submitting ? 'Sending...' : 'Send event'}
+              </Button>
+            </div>
+          </div>
+        </form>
+      </Modal>
     </div>
   );
 }
@@ -973,13 +974,13 @@ export function EventDetailView({
           className="inline-flex items-center gap-1.5 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          Back to Events
+          Back to events
         </button>
         <Card>
           <EmptyState
             icon={AlertOctagon}
             title="Unable to load event"
-            description={loadError || 'This event could not be found in the active workspace.'}
+            description={loadError || 'This event could not be found.'}
             actionLabel="Retry"
             onAction={() => void load()}
           />
@@ -997,31 +998,52 @@ export function EventDetailView({
           className="inline-flex items-center gap-1.5 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          Back to Events
+          Back to events
         </button>
-        <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
+        <Button type="button" variant="ghost" size="sm" aria-label="Refresh event" onClick={() => void load()}>
           <RefreshCw className="w-3.5 h-3.5" />
-          Refresh
         </Button>
       </div>
 
       <Card className="p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-3">
-              <h1 className="text-lg font-semibold font-mono text-[#09090B] dark:text-[#FAFAFA]">
-                {event.type}
-              </h1>
-              <StatusText status={event.status} />
-            </div>
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono text-[#71717A] dark:text-[#A1A1AA]">
-              <span>ID: {event.id}</span>
-              <span>Size: {event.payloadSizeBytes} bytes</span>
-              <span>Idempotency: {event.idempotencyKey || 'none'}</span>
-              <span>Created: {new Date(event.createdAt).toLocaleString()}</span>
-            </div>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3 min-w-0">
+            <h1 className="text-lg font-semibold font-mono text-[#09090B] dark:text-[#FAFAFA]">
+              {event.type}
+            </h1>
+            <StatusText status={event.status} />
           </div>
-          <CopyButton value={event.id} label="Copy Event ID" />
+          <CopyButton value={event.id} label="Copy ID" />
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 py-3.5 border-y border-[#E4E4E7] dark:border-[#27272A] text-xs">
+          <div>
+            <p className="text-[#71717A]">Event ID</p>
+            <p className="font-mono text-[#09090B] dark:text-[#FAFAFA] mt-0.5 truncate" title={event.id}>
+              {truncateId(event.id)}
+            </p>
+          </div>
+          <div>
+            <p className="text-[#71717A]">Idempotency key</p>
+            <p className="font-mono text-[#09090B] dark:text-[#FAFAFA] mt-0.5 truncate">
+              {event.idempotencyKey || '—'}
+            </p>
+          </div>
+          <div>
+            <p className="text-[#71717A]">Payload size</p>
+            <p className="font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA] mt-0.5">
+              {event.payloadSizeBytes} bytes
+            </p>
+          </div>
+          <div>
+            <p className="text-[#71717A]">Created</p>
+            <p
+              className="font-mono text-[#09090B] dark:text-[#FAFAFA] mt-0.5"
+              title={formatFullTimestamp(event.createdAt)}
+            >
+              {formatRelativeTime(event.createdAt)}
+            </p>
+          </div>
         </div>
 
         <JsonViewer
@@ -1032,24 +1054,24 @@ export function EventDetailView({
 
       <Card className="overflow-hidden">
         <CardHeader
-          title={`Associated Endpoint Deliveries (${deliveries.length})`}
-          description="Click any delivery row to open the interactive Delivery Debugger and attempt history"
+          title={`Deliveries (${deliveries.length})`}
+          description="Select a delivery to inspect attempts and response payloads."
         />
         {deliveries.length === 0 ? (
           <EmptyState
             title="No subscribed endpoints matched"
-            description="No enabled endpoint in this workspace was subscribed to this event type when ingested."
+            description="No enabled endpoint subscribed to this event type when it was ingested."
           />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="text-xs text-[#71717A] dark:text-[#A1A1AA] border-b border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#101014]">
+              <thead className="text-xs text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
                 <tr>
-                  <th className="py-2.5 px-5 font-medium">Delivery ID</th>
+                  <th className="py-2.5 px-5 font-medium">Delivery</th>
                   <th className="py-2.5 px-4 font-medium">Destination</th>
                   <th className="py-2.5 px-4 font-medium">Attempts</th>
                   <th className="py-2.5 px-4 font-medium">HTTP</th>
-                  <th className="py-2.5 px-4 font-medium">Last Error</th>
+                  <th className="py-2.5 px-4 font-medium">Error</th>
                   <th className="py-2.5 px-5 font-medium text-right">Status</th>
                 </tr>
               </thead>
@@ -1058,10 +1080,10 @@ export function EventDetailView({
                   <tr
                     key={d.id}
                     onClick={() => onSelectDelivery(d.id)}
-                    className="hover:bg-[#F4F4F5]/70 dark:hover:bg-[#1C1C22]/60 cursor-pointer transition-colors"
+                    className="hover:bg-[#F4F4F5]/60 dark:hover:bg-[#18181B] cursor-pointer transition-colors"
                   >
-                    <td className="py-3 px-5 font-mono text-xs text-[#8B5CF6] whitespace-nowrap">
-                      {d.id}
+                    <td className="py-3 px-5 font-mono text-xs text-[#09090B] dark:text-[#FAFAFA] whitespace-nowrap" title={d.id}>
+                      {truncateId(d.id)}
                     </td>
                     <td className="py-3 px-4 font-mono text-xs text-[#52525B] dark:text-[#A1A1AA] max-w-xs truncate">
                       {endpointUrlById.get(d.endpointId) || d.endpointId}
@@ -1072,7 +1094,7 @@ export function EventDetailView({
                     <td className="py-3 px-4 font-mono text-xs tabular-nums text-[#52525B] dark:text-[#A1A1AA] whitespace-nowrap">
                       {d.lastHttpStatus || '—'}
                     </td>
-                    <td className="py-3 px-4 text-xs text-[#EF4444] max-w-[200px] truncate">
+                    <td className="py-3 px-4 text-xs text-[#DC2626] dark:text-[#F87171] max-w-[200px] truncate">
                       {d.lastError || '—'}
                     </td>
                     <td className="py-3 px-5 text-right">
@@ -1220,20 +1242,28 @@ export function DeliveriesListView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Webhook Deliveries"
-        description="Live delivery queue, retry countdowns, attempt history, and failure debugging"
+        title="Deliveries"
+        description="Outbound webhook attempts, retries, and response logs."
         actions={
-          <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-label="Refresh deliveries"
+            onClick={() => void load()}
+          >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
           </Button>
         }
       />
 
       {loadError && (
-        <div className="rounded-lg border border-[#EF4444]/40 bg-[#EF4444]/10 px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#EF4444] flex items-center justify-between gap-3">
+        <div
+          role="alert"
+          className="rounded-lg border border-[#DC2626]/30 bg-[#DC2626]/5 px-4 py-2.5 text-xs text-[#DC2626] dark:text-[#F87171] flex items-center justify-between gap-3"
+        >
           <span>Unable to load deliveries: {loadError}</span>
           <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
             Retry
@@ -1242,14 +1272,14 @@ export function DeliveriesListView({
       )}
 
       {/* Filter Bar */}
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2.5">
         <div className="relative flex-1 min-w-[220px]">
           <Search className="w-4 h-4 text-[#71717A] absolute left-3 top-2.5" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search delivery ID, event type, or endpoint URL..."
+            placeholder="Search ID, event type, or endpoint..."
             className={`${inputBaseClass} pl-9`}
           />
         </div>
@@ -1257,9 +1287,9 @@ export function DeliveriesListView({
           value={endpointFilter}
           onChange={(e) => setEndpointFilter(e.target.value)}
           aria-label="Filter by endpoint"
-          className={`${inputBaseClass} w-full sm:w-56`}
+          className={`${inputBaseClass} w-full sm:w-52`}
         >
-          <option value="">All Endpoints</option>
+          <option value="">All endpoints</option>
           {endpoints.map((ep) => (
             <option key={ep.id} value={ep.id}>
               {ep.url}
@@ -1270,9 +1300,9 @@ export function DeliveriesListView({
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
           aria-label="Filter by delivery status"
-          className={`${inputBaseClass} w-full sm:w-44`}
+          className={`${inputBaseClass} w-full sm:w-40`}
         >
-          <option value="">All Statuses</option>
+          <option value="">All statuses</option>
           <option value="queued">Queued</option>
           <option value="processing">Processing</option>
           <option value="retrying">Retrying</option>
@@ -1295,17 +1325,17 @@ export function DeliveriesListView({
 
       <Card className="overflow-hidden">
         {loading ? (
-          <SkeletonRows rows={6} cols={7} />
+          <SkeletonRows rows={6} cols={6} />
         ) : filteredDeliveries.length === 0 ? (
           <EmptyState
             icon={Activity}
-            title={hasActiveFilters ? 'No deliveries match filters' : 'No deliveries scheduled yet'}
+            title={hasActiveFilters ? 'No matching deliveries' : 'No deliveries yet'}
             description={
               hasActiveFilters
-                ? 'Clear your filters to inspect all deliveries in this workspace.'
-                : 'Deliveries appear automatically when ingested events match a configured endpoint.'
+                ? 'Clear your filters to view all deliveries.'
+                : 'Deliveries appear when events match an enabled endpoint.'
             }
-            actionLabel={hasActiveFilters ? 'Clear Filters' : undefined}
+            actionLabel={hasActiveFilters ? 'Clear filters' : undefined}
             onAction={
               hasActiveFilters
                 ? () => {
@@ -1320,36 +1350,79 @@ export function DeliveriesListView({
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="text-xs text-[#71717A] dark:text-[#A1A1AA] border-b border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#101014]">
+              <thead className="text-xs text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
                 <tr>
-                  <th className="py-2.5 px-5 font-medium">Delivery ID</th>
-                  <th className="py-2.5 px-4 font-medium">Event Type</th>
+                  <th className="py-2.5 px-5 font-medium">Delivery</th>
                   <th className="py-2.5 px-4 font-medium">Endpoint</th>
                   <th className="py-2.5 px-4 font-medium">Attempts</th>
                   <th className="py-2.5 px-4 font-medium">HTTP</th>
-                  <th className="py-2.5 px-4 font-medium">Status &amp; Retry</th>
-                  <th className="py-2.5 px-4 font-medium">Created</th>
-                  <th className="py-2.5 px-5 font-medium text-right">Actions</th>
+                  <th className="py-2.5 px-4 font-medium">Status</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Created</th>
+                  <th className="py-2.5 px-5 font-medium text-right w-12">
+                    <span className="sr-only">Actions</span>
+                  </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
                 {filteredDeliveries.map((d) => {
                   const countdown = d.status === 'retrying' ? formatCountdown(d.nextAttemptAt, nowMs) : null;
+                  const menuItems: ActionMenuItem[] = [
+                    {
+                      label: 'View attempt logs',
+                      onClick: () => onSelectDelivery(d.id, 'delivery-attempts'),
+                    },
+                  ];
+                  if (
+                    d.status === 'failed' ||
+                    d.status === 'dlq' ||
+                    d.status === 'succeeded' ||
+                    d.status === 'retrying'
+                  ) {
+                    menuItems.push({
+                      label: 'Replay',
+                      onClick: () => {
+                        if (d.status === 'succeeded') {
+                          setConfirmAction({
+                            id: d.id,
+                            action: 'replay',
+                            status: d.status,
+                            eventType: d.eventType,
+                          });
+                        } else {
+                          void handleAction(d.id, 'replay');
+                        }
+                      },
+                    });
+                  }
+                  if (d.status === 'queued' || d.status === 'retrying') {
+                    menuItems.push({
+                      label: 'Cancel',
+                      danger: true,
+                      onClick: () =>
+                        setConfirmAction({
+                          id: d.id,
+                          action: 'cancel',
+                          status: d.status,
+                          eventType: d.eventType,
+                        }),
+                    });
+                  }
+
                   return (
                     <tr
                       key={d.id}
                       onClick={() => onSelectDelivery(d.id, 'delivery-detail')}
-                      className="hover:bg-[#F4F4F5]/70 dark:hover:bg-[#1C1C22]/60 cursor-pointer transition-colors"
+                      className="hover:bg-[#F4F4F5]/60 dark:hover:bg-[#18181B] cursor-pointer transition-colors"
                     >
                       <td className="py-3 px-5 whitespace-nowrap">
-                        <span className="font-mono text-xs text-[#8B5CF6] hover:underline">
-                          {d.id}
-                        </span>
+                        <div className="font-mono text-xs text-[#09090B] dark:text-[#FAFAFA]">
+                          {d.eventType}
+                        </div>
+                        <div className="font-mono text-[11px] text-[#71717A]" title={d.id}>
+                          {truncateId(d.id)}
+                        </div>
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs text-[#09090B] dark:text-[#FAFAFA] whitespace-nowrap">
-                        {d.eventType}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs text-[#52525B] dark:text-[#A1A1AA] max-w-[220px] truncate">
+                      <td className="py-3 px-4 font-mono text-xs text-[#52525B] dark:text-[#A1A1AA] max-w-[240px] truncate">
                         {endpointUrlById.get(d.endpointId) || d.endpointId}
                       </td>
                       <td className="py-3 px-4 font-mono text-xs tabular-nums text-[#52525B] dark:text-[#A1A1AA] whitespace-nowrap">
@@ -1358,67 +1431,22 @@ export function DeliveriesListView({
                       <td className="py-3 px-4 font-mono text-xs tabular-nums text-[#52525B] dark:text-[#A1A1AA] whitespace-nowrap">
                         {d.lastHttpStatus || '—'}
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <StatusText status={d.status} />
                         {countdown && (
-                          <div className="text-[11px] font-mono tabular-nums text-[#D97706] dark:text-[#F59E0B] mt-0.5">
+                          <div className="text-[11px] font-mono tabular-nums text-[#B45309] dark:text-[#FBBF24] mt-0.5">
                             next {countdown}
                           </div>
                         )}
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs text-[#71717A] dark:text-[#A1A1AA] whitespace-nowrap">
-                        {new Date(d.createdAt).toLocaleString()}
-                      </td>
                       <td
-                        className="py-3 px-5 text-right space-x-3 whitespace-nowrap text-xs"
-                        onClick={(e) => e.stopPropagation()}
+                        className="py-3 px-4 font-mono text-xs text-[#71717A] text-right whitespace-nowrap"
+                        title={formatFullTimestamp(d.createdAt)}
                       >
-                        <button
-                          type="button"
-                          onClick={() => onSelectDelivery(d.id, 'delivery-attempts')}
-                          className="text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] hover:underline cursor-pointer"
-                        >
-                          Debug
-                        </button>
-                        {(d.status === 'queued' || d.status === 'retrying') && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setConfirmAction({
-                                id: d.id,
-                                action: 'cancel',
-                                status: d.status,
-                                eventType: d.eventType,
-                              })
-                            }
-                            className="text-[#EF4444] hover:underline cursor-pointer"
-                          >
-                            Cancel
-                          </button>
-                        )}
-                        {(d.status === 'failed' ||
-                          d.status === 'dlq' ||
-                          d.status === 'succeeded' ||
-                          d.status === 'retrying') && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (d.status === 'succeeded') {
-                                setConfirmAction({
-                                  id: d.id,
-                                  action: 'replay',
-                                  status: d.status,
-                                  eventType: d.eventType,
-                                });
-                              } else {
-                                void handleAction(d.id, 'replay');
-                              }
-                            }}
-                            className="text-[#8B5CF6] hover:underline cursor-pointer"
-                          >
-                            Replay
-                          </button>
-                        )}
+                        {formatRelativeTime(d.createdAt)}
+                      </td>
+                      <td className="py-3 px-5 text-right" onClick={(e) => e.stopPropagation()}>
+                        <ActionMenu items={menuItems} />
                       </td>
                     </tr>
                   );
@@ -1432,7 +1460,7 @@ export function DeliveriesListView({
       {nextCursor && (
         <div className="flex justify-center">
           <Button type="button" variant="secondary" size="sm" onClick={() => void load(nextCursor)}>
-            Load Older Deliveries
+            Load older deliveries
           </Button>
         </div>
       )}
@@ -1442,14 +1470,14 @@ export function DeliveriesListView({
         title={
           confirmAction?.action === 'cancel'
             ? 'Cancel pending delivery?'
-            : 'Replay an already succeeded delivery?'
+            : 'Replay succeeded delivery?'
         }
         description={
           confirmAction?.action === 'cancel'
-            ? `Cancelling ${confirmAction.id} (${confirmAction.eventType}) stops all upcoming retry attempts permanently.`
-            : `Delivery ${confirmAction?.id} (${confirmAction?.eventType}) already returned HTTP 2xx. Replaying it sends a duplicate webhook request to the endpoint with a new job generation.`
+            ? `Cancelling ${truncateId(confirmAction.id)} (${confirmAction.eventType}) stops all upcoming retries.`
+            : `Delivery ${truncateId(confirmAction?.id)} (${confirmAction?.eventType}) already succeeded. Replaying sends a duplicate webhook request.`
         }
-        confirmLabel={confirmAction?.action === 'cancel' ? 'Cancel Delivery' : 'Confirm Replay'}
+        confirmLabel={confirmAction?.action === 'cancel' ? 'Cancel delivery' : 'Replay'}
         danger={confirmAction?.action === 'cancel'}
         busy={actionBusy}
         onConfirm={() => {
@@ -1481,13 +1509,17 @@ export function DeliveryDetailAndAttemptsView({
   const [event, setEvent] = useState<EventItem | null>(null);
   const [endpoint, setEndpoint] = useState<EndpointItem | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [confirmAction, setConfirmAction] = useState<'cancel' | 'replay' | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
 
   const load = useCallback(
     async (silent = false) => {
-      if (!silent) setLoading(true);
+      if (!silent) {
+        setLoading(true);
+        setLoadError(null);
+      }
       try {
         const res = await apiRequest<{
           delivery: DeliveryItem;
@@ -1501,8 +1533,10 @@ export function DeliveryDetailAndAttemptsView({
         setEndpoint(res.endpoint);
       } catch (err) {
         if (!silent) {
+          const msg = (err as Error).message;
           setDelivery(null);
-          onNotify('error', 'Failed to load delivery', (err as Error).message);
+          setLoadError(msg);
+          onNotify('error', 'Failed to load delivery', msg);
         }
       } finally {
         if (!silent) setLoading(false);
@@ -1555,7 +1589,7 @@ export function DeliveryDetailAndAttemptsView({
     );
   }
 
-  if (!delivery) {
+  if (!delivery || loadError) {
     return (
       <div className="space-y-4 max-w-3xl">
         <button
@@ -1564,13 +1598,13 @@ export function DeliveryDetailAndAttemptsView({
           className="inline-flex items-center gap-1.5 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          Back to Deliveries
+          Back to deliveries
         </button>
         <Card>
           <EmptyState
             icon={AlertOctagon}
             title="Delivery unavailable"
-            description="This delivery record could not be loaded."
+            description={loadError || 'This delivery record could not be loaded.'}
             actionLabel="Retry"
             onAction={() => void load()}
           />
@@ -1593,7 +1627,7 @@ export function DeliveryDetailAndAttemptsView({
   }> = [
     {
       key: 'queued',
-      label: 'Queued in Outbox',
+      label: 'Queued',
       detail: `Event ${delivery.eventType}`,
       timestamp: delivery.createdAt,
       tone: 'neutral',
@@ -1615,23 +1649,23 @@ export function DeliveryDetailAndAttemptsView({
   if (delivery.status === 'processing') {
     lifecycleSteps.push({
       key: 'processing-now',
-      label: `Processing Attempt #${delivery.attemptCount}`,
-      detail: 'Awaiting destination response',
+      label: `Attempt #${delivery.attemptCount} in progress`,
+      detail: 'Waiting for response',
       timestamp: delivery.lastAttemptAt || delivery.updatedAt,
       tone: 'warning',
     });
   } else if (delivery.status === 'retrying') {
     lifecycleSteps.push({
       key: 'retrying-next',
-      label: 'Retry Scheduled',
-      detail: retryCountdown ? `Next attempt ${retryCountdown}` : 'Exponential backoff pending',
+      label: 'Retry scheduled',
+      detail: retryCountdown ? `Next attempt ${retryCountdown}` : 'Backoff pending',
       timestamp: delivery.nextAttemptAt || null,
       tone: 'warning',
     });
   } else if (delivery.status === 'dlq') {
     lifecycleSteps.push({
       key: 'dlq-terminal',
-      label: 'Moved to Dead Letter Queue',
+      label: 'Moved to DLQ',
       detail: delivery.dlqReason || delivery.lastError || 'Exhausted attempts',
       timestamp: delivery.dlqEnteredAt || delivery.completedAt || null,
       tone: 'danger',
@@ -1655,15 +1689,15 @@ export function DeliveryDetailAndAttemptsView({
           className="inline-flex items-center gap-1.5 text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:text-[#09090B] dark:hover:text-[#FAFAFA] transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          Back to Deliveries
+          Back to deliveries
         </button>
 
         <SegmentedControl
           value={mode}
           onChange={onSwitchMode}
           options={[
-            { value: 'delivery-detail', label: 'Delivery Debugger' },
-            { value: 'delivery-attempts', label: `Attempt Logs (${attempts.length})` },
+            { value: 'delivery-detail', label: 'Summary' },
+            { value: 'delivery-attempts', label: `Attempt logs (${attempts.length})` },
           ]}
         />
       </div>
@@ -1673,20 +1707,20 @@ export function DeliveryDetailAndAttemptsView({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-3">
-              <h1 className="text-base font-semibold font-mono text-[#09090B] dark:text-[#FAFAFA]">
-                {delivery.id}
+              <h1 className="text-base font-semibold font-mono text-[#09090B] dark:text-[#FAFAFA]" title={delivery.id}>
+                {truncateId(delivery.id, 14, 6)}
               </h1>
+              <CopyButton value={delivery.id} label="Copy ID" />
               <StatusText status={delivery.status} />
               {retryCountdown && (
-                <span className="text-xs font-mono tabular-nums text-[#D97706] dark:text-[#F59E0B]">
-                  Next retry {retryCountdown}
+                <span className="text-xs font-mono tabular-nums text-[#B45309] dark:text-[#FBBF24]">
+                  next {retryCountdown}
                 </span>
               )}
             </div>
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-mono text-[#71717A] dark:text-[#A1A1AA]">
-              <span>Event: {delivery.eventType} ({delivery.eventId})</span>
-              <span>Endpoint: {endpoint?.url || delivery.endpointId}</span>
-            </div>
+            <p className="mt-1.5 text-xs font-mono text-[#71717A] truncate">
+              {delivery.eventType} → {endpoint?.url || delivery.endpointId}
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1703,18 +1737,18 @@ export function DeliveryDetailAndAttemptsView({
                 type="button"
                 variant="secondary"
                 size="sm"
-                title="Schedules an immediate retry attempt for a pending or failed delivery"
+                title="Run the next retry attempt immediately"
                 onClick={() => void handleAction('retry')}
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                Retry Now
+                Retry now
               </Button>
             )}
             <Button
               type="button"
               variant="primary"
               size="sm"
-              title="Creates a fresh dispatch generation (even if the delivery previously succeeded)"
+              title="Send this webhook again as a fresh delivery"
               onClick={() => {
                 if (delivery.status === 'succeeded') {
                   setConfirmAction('replay');
@@ -1724,228 +1758,215 @@ export function DeliveryDetailAndAttemptsView({
               }}
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Replay Delivery
+              Replay
             </Button>
           </div>
         </div>
 
-        <p className="text-[11px] text-[#71717A] dark:text-[#A1A1AA]">
-          <strong className="font-medium text-[#52525B] dark:text-[#D4D4D8]">Retry Now</strong> accelerates a failed/retrying delivery, while{' '}
-          <strong className="font-medium text-[#52525B] dark:text-[#D4D4D8]">Replay Delivery</strong> starts a fresh monotonic job dispatch (use caution on previously succeeded deliveries).
-        </p>
-
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3 border-t border-[#E4E4E7] dark:border-[#27272A]">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 pt-3.5 border-t border-[#E4E4E7] dark:border-[#27272A]">
           <div>
-            <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">Attempts</p>
+            <p className="text-xs text-[#71717A]">Attempts</p>
             <p className="text-sm font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA] mt-0.5">
               {delivery.attemptCount} / {delivery.maxAttempts}
             </p>
           </div>
           <div>
-            <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">Last HTTP Status</p>
+            <p className="text-xs text-[#71717A]">HTTP status</p>
             <p className="text-sm font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA] mt-0.5">
               {delivery.lastHttpStatus ?? '—'}
             </p>
           </div>
           <div>
-            <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">Last Latency</p>
+            <p className="text-xs text-[#71717A]">Latency</p>
             <p className="text-sm font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA] mt-0.5">
               {latestAttempt ? `${latestAttempt.durationMs} ms` : '—'}
             </p>
           </div>
           <div>
-            <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">Next / Completed At</p>
-            <p className="text-xs font-mono text-[#09090B] dark:text-[#FAFAFA] mt-1">
-              {delivery.nextAttemptAt
-                ? new Date(delivery.nextAttemptAt).toLocaleTimeString()
-                : delivery.completedAt
-                  ? new Date(delivery.completedAt).toLocaleTimeString()
-                  : delivery.lastAttemptAt
-                    ? new Date(delivery.lastAttemptAt).toLocaleTimeString()
-                    : '—'}
+            <p className="text-xs text-[#71717A]">
+              {delivery.nextAttemptAt ? 'Next attempt' : 'Last updated'}
+            </p>
+            <p
+              className="text-xs font-mono text-[#09090B] dark:text-[#FAFAFA] mt-1"
+              title={formatFullTimestamp(
+                delivery.nextAttemptAt || delivery.completedAt || delivery.lastAttemptAt
+              )}
+            >
+              {formatRelativeTime(
+                delivery.nextAttemptAt || delivery.completedAt || delivery.lastAttemptAt
+              )}
             </p>
           </div>
         </div>
       </Card>
 
-      {/* Visual Delivery Lifecycle Timeline */}
-      <Card className="p-5 space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-            Delivery Lifecycle Timeline
-          </h2>
-          <span className="text-xs font-mono text-[#71717A]">
-            {lifecycleSteps.length} milestone{lifecycleSteps.length === 1 ? '' : 's'}
-          </span>
-        </div>
-        <ol className="relative space-y-3 pl-5 border-l border-[#E4E4E7] dark:border-[#27272A]">
-          {lifecycleSteps.map((step) => {
-            const dotClass =
-              step.tone === 'success'
-                ? 'bg-[#10B981]'
-                : step.tone === 'warning'
-                  ? 'bg-[#F59E0B]'
-                  : step.tone === 'danger'
-                    ? 'bg-[#EF4444]'
-                    : 'bg-[#8B5CF6]';
-            return (
-              <li key={step.key} className="relative">
-                <span
-                  className={`absolute -left-[25px] top-1.5 w-2.5 h-2.5 rounded-full ring-4 ring-white dark:ring-[#15151A] ${dotClass}`}
-                />
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <p className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                    {step.label}
+      {mode === 'delivery-detail' ? (
+        <>
+          {/* Failure Diagnosis */}
+          {diagnosis && (
+            <Card className="p-5 border-[#D97706]/30 bg-[#D97706]/[0.04] space-y-2.5">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-[#D97706] dark:text-[#F59E0B] shrink-0 mt-0.5" />
+                <div className="min-w-0">
+                  <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                    {diagnosis.title}
+                  </h2>
+                  <p className="text-xs font-mono text-[#52525B] dark:text-[#A1A1AA] mt-0.5 break-words">
+                    {diagnosis.cause}
                   </p>
-                  {step.timestamp && (
-                    <span className="text-[11px] font-mono text-[#71717A] tabular-nums">
-                      {new Date(step.timestamp).toLocaleString()}
-                    </span>
-                  )}
                 </div>
-                <p className="text-xs font-mono text-[#52525B] dark:text-[#A1A1AA] mt-0.5 break-words">
-                  {step.detail}
-                </p>
-              </li>
-            );
-          })}
-        </ol>
-      </Card>
+              </div>
+              <ul className="pl-6 list-disc space-y-1 text-xs text-[#52525B] dark:text-[#A1A1AA] leading-relaxed">
+                {diagnosis.solutions.map((sol, idx) => (
+                  <li key={idx}>{sol}</li>
+                ))}
+              </ul>
+            </Card>
+          )}
 
-      {/* Failure Diagnosis & Suggested Solutions */}
-      {diagnosis && (
-        <Card className="p-5 border-[#F59E0B]/40 bg-[#F59E0B]/5 space-y-3">
-          <div className="flex items-start gap-2.5">
-            <AlertTriangle className="w-4 h-4 text-[#D97706] dark:text-[#F59E0B] shrink-0 mt-0.5" />
-            <div className="min-w-0">
-              <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                Failure Diagnosis: {diagnosis.title}
-              </h2>
-              <p className="text-xs font-mono text-[#DC2626] dark:text-[#EF4444] mt-1 break-words">
-                {diagnosis.cause}
-              </p>
-            </div>
-          </div>
-          <div className="pl-6 space-y-1.5">
-            <p className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA] flex items-center gap-1.5">
-              <Lightbulb className="w-3.5 h-3.5 text-[#8B5CF6]" />
-              Suggested Solutions
-            </p>
-            <ul className="list-disc pl-4 space-y-1 text-xs text-[#52525B] dark:text-[#D4D4D8] leading-relaxed">
-              {diagnosis.solutions.map((sol, idx) => (
-                <li key={idx}>{sol}</li>
-              ))}
-            </ul>
-          </div>
-        </Card>
-      )}
-
-      {mode === 'delivery-detail' && event && (
-        <Card className="p-5 space-y-3">
-          <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-            Signed Payload Snapshot
-          </h2>
-          <JsonViewer
-            title="webhook.payload"
-            data={{
-              id: event.id,
-              type: event.type,
-              createdAt: event.createdAt,
-              data: event.data,
-              metadata: event.metadata,
-            }}
-          />
-        </Card>
-      )}
-
-      {/* Immutable Attempts Inspector */}
-      <Card className="overflow-hidden">
-        <CardHeader
-          title="Attempt Response Inspector"
-          description="Immutable log of outbound delivery attempts, HTTP status codes, redacted headers, and response previews"
-          actions={
-            <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
-              <RefreshCw className="w-3.5 h-3.5" />
-              Refresh
-            </Button>
-          }
-        />
-        {attempts.length === 0 ? (
-          <EmptyState
-            icon={Clock}
-            title="No HTTP attempts executed yet"
-            description="Once the outbox dispatcher and worker process this job, each HTTP attempt is recorded immutably here."
-          />
-        ) : (
-          <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
-            {attempts.map((att) => (
-              <div key={att.id} className="p-5 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#09090B] dark:text-[#FAFAFA]">
-                      {att.success ? (
-                        <CheckCircle2 className="w-4 h-4 text-[#10B981]" />
-                      ) : (
-                        <XCircle className="w-4 h-4 text-[#EF4444]" />
+          {/* Lifecycle Timeline */}
+          <Card className="p-5 space-y-4">
+            <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">Timeline</h2>
+            <ol className="relative space-y-3 pl-5 border-l border-[#E4E4E7] dark:border-[#27272A]">
+              {lifecycleSteps.map((step) => {
+                const dotClass =
+                  step.tone === 'success'
+                    ? 'bg-[#16A34A] dark:bg-[#22C55E]'
+                    : step.tone === 'warning'
+                      ? 'bg-[#D97706] dark:bg-[#F59E0B]'
+                      : step.tone === 'danger'
+                        ? 'bg-[#DC2626] dark:bg-[#EF4444]'
+                        : 'bg-[#71717A]';
+                return (
+                  <li key={step.key} className="relative">
+                    <span
+                      className={`absolute -left-[25px] top-1.5 w-2.5 h-2.5 rounded-full ring-4 ring-white dark:ring-[#111114] ${dotClass}`}
+                    />
+                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                        {step.label}
+                      </p>
+                      {step.timestamp && (
+                        <span
+                          className="text-[11px] font-mono text-[#71717A] tabular-nums"
+                          title={formatFullTimestamp(step.timestamp)}
+                        >
+                          {formatRelativeTime(step.timestamp)}
+                        </span>
                       )}
-                      Attempt #{att.attemptNumber}
-                    </span>
-                    <StatusText status={att.success ? 'succeeded' : 'failed'} />
-                    <span className="text-[#52525B] dark:text-[#A1A1AA]">
-                      HTTP {att.httpStatus ?? 'N/A'}
-                    </span>
-                    <span className="tabular-nums text-[#71717A] dark:text-[#A1A1AA]">
-                      {att.durationMs} ms
+                    </div>
+                    <p className="text-xs font-mono text-[#52525B] dark:text-[#A1A1AA] mt-0.5 break-words">
+                      {step.detail}
+                    </p>
+                  </li>
+                );
+              })}
+            </ol>
+          </Card>
+
+          {/* Payload Snapshot */}
+          {event && (
+            <Card className="p-5 space-y-3">
+              <h2 className="text-sm font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                Signed payload
+              </h2>
+              <JsonViewer
+                title="webhook.payload"
+                data={{
+                  id: event.id,
+                  type: event.type,
+                  createdAt: event.createdAt,
+                  data: event.data,
+                  metadata: event.metadata,
+                }}
+              />
+            </Card>
+          )}
+        </>
+      ) : (
+        /* Attempt Logs Tab */
+        <Card className="overflow-hidden">
+          <CardHeader
+            title="Attempt logs"
+            description="HTTP status codes, headers, and response previews for each attempt."
+            actions={
+              <Button type="button" variant="ghost" size="sm" aria-label="Refresh attempts" onClick={() => void load()}>
+                <RefreshCw className="w-3.5 h-3.5" />
+              </Button>
+            }
+          />
+          {attempts.length === 0 ? (
+            <EmptyState
+              icon={Clock}
+              title="No attempts yet"
+              description="Each outbound HTTP request and response will appear here."
+            />
+          ) : (
+            <div className="divide-y divide-[#E4E4E7] dark:divide-[#27272A]">
+              {attempts.map((att) => (
+                <div key={att.id} className="p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-3 text-xs font-mono">
+                      <span className="font-semibold text-[#09090B] dark:text-[#FAFAFA]">
+                        Attempt #{att.attemptNumber}
+                      </span>
+                      <StatusText status={att.success ? 'succeeded' : 'failed'} />
+                      <span className="text-[#52525B] dark:text-[#A1A1AA]">
+                        HTTP {att.httpStatus ?? 'N/A'}
+                      </span>
+                      <span className="tabular-nums text-[#71717A]">{att.durationMs} ms</span>
+                    </div>
+                    <span
+                      className="text-xs font-mono text-[#71717A]"
+                      title={formatFullTimestamp(att.requestTimestamp)}
+                    >
+                      {formatRelativeTime(att.requestTimestamp)}
                     </span>
                   </div>
-                  <span className="text-xs font-mono text-[#71717A] dark:text-[#A1A1AA]">
-                    {new Date(att.requestTimestamp).toLocaleString()}
-                  </span>
+
+                  {att.errorMessage && (
+                    <p className="text-xs font-mono text-[#DC2626] dark:text-[#F87171]">
+                      {att.willRetry ? 'Retryable error: ' : 'Error: '}
+                      {att.errorMessage}
+                      {att.willRetry && att.nextRetryAt
+                        ? ` · next retry ${formatRelativeTime(att.nextRetryAt)}`
+                        : ''}
+                    </p>
+                  )}
+
+                  {att.responseHeadersPreview && Object.keys(att.responseHeadersPreview).length > 0 && (
+                    <JsonViewer
+                      title="response.headers"
+                      maxHeightClass="max-h-48"
+                      data={att.responseHeadersPreview}
+                    />
+                  )}
+
+                  {att.responseBodyPreview && (
+                    <JsonViewer
+                      title="response.body"
+                      maxHeightClass="max-h-56"
+                      data={att.responseBodyPreview}
+                    />
+                  )}
                 </div>
-
-                {att.errorMessage && (
-                  <p className="text-xs font-mono text-[#EF4444]">
-                    Error ({att.willRetry ? 'Retryable' : 'Permanent / Stopped'}): {att.errorMessage}
-                    {att.willRetry && att.nextRetryAt
-                      ? ` · Next retry at ${new Date(att.nextRetryAt).toLocaleTimeString()}`
-                      : ''}
-                  </p>
-                )}
-
-                {att.responseHeadersPreview && Object.keys(att.responseHeadersPreview).length > 0 && (
-                  <JsonViewer
-                    title="response.headers (redacted)"
-                    maxHeightClass="max-h-48"
-                    data={att.responseHeadersPreview}
-                  />
-                )}
-
-                {att.responseBodyPreview && (
-                  <JsonViewer
-                    title="response.body"
-                    maxHeightClass="max-h-56"
-                    data={att.responseBodyPreview}
-                  />
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </Card>
+              ))}
+            </div>
+          )}
+        </Card>
+      )}
 
       <ConfirmModal
         open={Boolean(confirmAction)}
         title={
-          confirmAction === 'cancel'
-            ? 'Cancel pending delivery?'
-            : 'Replay an already succeeded delivery?'
+          confirmAction === 'cancel' ? 'Cancel pending delivery?' : 'Replay succeeded delivery?'
         }
         description={
           confirmAction === 'cancel'
-            ? `Cancelling ${delivery.id} stops all remaining scheduled retries permanently.`
-            : `Delivery ${delivery.id} already succeeded (HTTP ${delivery.lastHttpStatus ?? 200}). Replaying dispatches a duplicate webhook request with a new job generation.`
+            ? `Cancelling ${truncateId(delivery.id)} stops all remaining retries.`
+            : `Delivery ${truncateId(delivery.id)} already succeeded (HTTP ${delivery.lastHttpStatus ?? 200}). Replaying sends a duplicate request.`
         }
-        confirmLabel={confirmAction === 'cancel' ? 'Cancel Delivery' : 'Confirm Replay'}
+        confirmLabel={confirmAction === 'cancel' ? 'Cancel delivery' : 'Replay'}
         danger={confirmAction === 'cancel'}
         busy={actionBusy}
         onConfirm={() => {
@@ -1991,6 +2012,7 @@ export function DeadLetterQueueView({
     'in_dlq' | 'replaying' | 'recovered' | 're_failed' | 'all'
   >('in_dlq');
   const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [retentionModalOpen, setRetentionModalOpen] = useState(false);
   const [retentionInput, setRetentionInput] = useState(String(workspace.dlqRetentionDays ?? 30));
   const [savingRetention, setSavingRetention] = useState(false);
   const [cleanupConfirmOpen, setCleanupConfirmOpen] = useState(false);
@@ -2002,8 +2024,8 @@ export function DeadLetterQueueView({
   const canReplay = canManagePolicy || workspace.role === 'Developer';
 
   const load = useCallback(
-    async (cursor?: string) => {
-      if (!cursor) setLoading(true);
+    async (cursor?: string, silent = false) => {
+      if (!cursor && !silent) setLoading(true);
       try {
         const params = new URLSearchParams({
           recoveryStatus: recoveryFilter,
@@ -2020,7 +2042,7 @@ export function DeadLetterQueueView({
             nextCursor: string | null;
             summary: typeof summary;
           }>(`/dlq?${params.toString()}`),
-          cursor ? Promise.resolve(null) : apiRequest<{ items: EndpointItem[] }>('/endpoints'),
+          cursor || silent ? Promise.resolve(null) : apiRequest<{ items: EndpointItem[] }>('/endpoints'),
         ]);
         setItems((prev) => (cursor ? [...prev, ...dlqRes.items] : dlqRes.items));
         setNextCursor(dlqRes.nextCursor);
@@ -2029,11 +2051,13 @@ export function DeadLetterQueueView({
           setRetentionInput(String(dlqRes.summary.retentionDays));
         }
         if (epRes) setEndpoints(epRes.items);
-        if (!cursor) setSelected([]);
+        if (!cursor && !silent) setSelected([]);
       } catch (err) {
-        onNotify('error', 'Failed to load Dead Letter Queue', (err as Error).message);
+        if (!silent) {
+          onNotify('error', 'Failed to load DLQ', (err as Error).message);
+        }
       } finally {
-        setLoading(false);
+        if (!silent) setLoading(false);
       }
     },
     [recoveryFilter, search, endpointFilter, eventTypeFilter, onNotify]
@@ -2056,7 +2080,7 @@ export function DeadLetterQueueView({
             (msg.delivery.dlqReplayCount || 0) > 0 ||
             msg.delivery.dlqRecoveryStatus !== 'none'
           ) {
-            void load();
+            void load(undefined, true);
           }
         }
       },
@@ -2069,10 +2093,7 @@ export function DeadLetterQueueView({
     return map;
   }, [endpoints]);
 
-  const replayableItems = useMemo(
-    () => items.filter((i) => i.status === 'dlq'),
-    [items]
-  );
+  const replayableItems = useMemo(() => items.filter((i) => i.status === 'dlq'), [items]);
 
   const toggleSelect = (id: string) => {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -2081,11 +2102,11 @@ export function DeadLetterQueueView({
   const handleSingleReplay = async (id: string) => {
     try {
       await apiRequest(`/dlq/${id}/replay`, { method: 'POST' });
-      onNotify('success', 'DLQ delivery replayed', `Re-queued ${id}`);
-      setTimeout(() => void load(), 300);
+      onNotify('success', 'DLQ delivery replayed', `Re-queued ${truncateId(id)}`);
+      setTimeout(() => void load(undefined, true), 300);
     } catch (err) {
       onNotify('error', 'Replay rejected', (err as Error).message);
-      void load();
+      void load(undefined, true);
     }
   };
 
@@ -2107,12 +2128,13 @@ export function DeadLetterQueueView({
       setBulkConfirmOpen(false);
       onNotify(
         'success',
-        'Bulk DLQ replay started',
+        'Bulk replay started',
         `Re-queued ${res.replayedCount} deliveries${
-          res.skippedConflictCount ? ` (${res.skippedConflictCount} skipped due to concurrent state change)` : ''
+          res.skippedConflictCount ? ` (${res.skippedConflictCount} skipped)` : ''
         }`
       );
-      setTimeout(() => void load(), 300);
+      setSelected([]);
+      setTimeout(() => void load(undefined, true), 300);
     } catch (err) {
       onNotify('error', 'Bulk replay failed', (err as Error).message);
     }
@@ -2132,7 +2154,7 @@ export function DeadLetterQueueView({
         body: { retentionDays: days },
       });
       setSummary((s) => ({ ...s, retentionDays: res.retentionDays }));
-      onNotify('success', 'DLQ retention updated', `Retaining DLQ items for ${res.retentionDays} days`);
+      onNotify('success', 'Retention updated', `${res.retentionDays} days`);
     } catch (err) {
       onNotify('error', 'Failed to update retention', (err as Error).message);
     } finally {
@@ -2148,29 +2170,39 @@ export function DeadLetterQueueView({
         body: {},
       });
       setCleanupConfirmOpen(false);
-      onNotify(
-        'success',
-        'DLQ cleanup finished',
-        `Removed ${res.deletedCount} expired DLQ deliveries older than ${res.retentionDays} days`
-      );
+      setRetentionModalOpen(false);
+      onNotify('success', 'Cleanup finished', `Removed ${res.deletedCount} expired entries.`);
       await load();
     } catch (err) {
-      onNotify('error', 'DLQ cleanup failed', (err as Error).message);
+      onNotify('error', 'Cleanup failed', (err as Error).message);
     } finally {
       setCleaningUp(false);
     }
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <PageHeader
-        title="Dead Letter Queue (DLQ)"
-        description="Searchable failed-delivery vault with atomic replay conflict protection, recovery lifecycle tracking, and retention cleanup"
+        title="Dead Letter Queue"
+        description="Failed deliveries that exhausted retries and are ready for replay."
         actions={
           <>
-            <Button type="button" variant="secondary" size="sm" onClick={() => void load()}>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => setRetentionModalOpen(true)}
+            >
+              Retention policy ({summary.retentionDays}d)
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              aria-label="Refresh DLQ"
+              onClick={() => void load()}
+            >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              Refresh
             </Button>
             {canReplay && replayableItems.length > 0 && (
               <Button
@@ -2180,60 +2212,59 @@ export function DeadLetterQueueView({
                 onClick={() => setBulkConfirmOpen(true)}
               >
                 <Play className="w-3.5 h-3.5" />
-                {selected.length > 0
-                  ? `Replay Selected (${selected.length})`
-                  : 'Replay Filtered (Max 50)'}
+                {selected.length > 0 ? `Replay selected (${selected.length})` : 'Replay filtered'}
               </Button>
             )}
           </>
         }
       />
 
-      {/* DLQ Summary Cards */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* 3 Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <Card className="p-4">
-          <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">Active in DLQ</p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#EF4444]">
+          <p className="text-xs text-[#71717A]">In DLQ</p>
+          <p
+            className={`mt-1.5 text-2xl font-semibold font-mono tabular-nums ${
+              summary.inDlqCount > 0
+                ? 'text-[#DC2626] dark:text-[#F87171]'
+                : 'text-[#09090B] dark:text-[#FAFAFA]'
+            }`}
+          >
             {loading ? '—' : summary.inDlqCount}
           </p>
-          <p className="mt-1 text-[11px] font-mono text-[#71717A]">
-            {summary.reFailedCount} re-failed after replay
-          </p>
+          <p className="mt-0.5 text-xs text-[#71717A]">{summary.reFailedCount} re-failed</p>
         </Card>
         <Card className="p-4">
-          <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">Replaying Now</p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#F59E0B]">
+          <p className="text-xs text-[#71717A]">Replaying</p>
+          <p
+            className={`mt-1.5 text-2xl font-semibold font-mono tabular-nums ${
+              summary.replayingCount > 0
+                ? 'text-[#D97706] dark:text-[#FBBF24]'
+                : 'text-[#09090B] dark:text-[#FAFAFA]'
+            }`}
+          >
             {loading ? '—' : summary.replayingCount}
           </p>
-          <p className="mt-1 text-[11px] font-mono text-[#71717A]">
-            {selected.length} selected locally
-          </p>
+          <p className="mt-0.5 text-xs text-[#71717A]">{selected.length} selected</p>
         </Card>
         <Card className="p-4">
-          <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">Recovered from DLQ</p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#10B981]">
+          <p className="text-xs text-[#71717A]">Recovered</p>
+          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
             {loading ? '—' : summary.recoveredCount}
           </p>
-          <p className="mt-1 text-[11px] font-mono text-[#71717A]">Succeeded via replay</p>
-        </Card>
-        <Card className="p-4">
-          <p className="text-xs text-[#71717A] dark:text-[#A1A1AA]">Retention Window</p>
-          <p className="mt-1.5 text-2xl font-semibold font-mono tabular-nums text-[#09090B] dark:text-[#FAFAFA]">
-            {summary.retentionDays}d
-          </p>
-          <p className="mt-1 text-[11px] font-mono text-[#71717A]">Safe automatic pruning</p>
+          <p className="mt-0.5 text-xs text-[#71717A]">Succeeded via replay</p>
         </Card>
       </div>
 
       {/* Filters */}
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-2.5">
         <div className="relative flex-1 min-w-[220px]">
           <Search className="w-4 h-4 text-[#71717A] absolute left-3 top-2.5" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search delivery ID, event ID, type, or failure reason..."
+            placeholder="Search ID, type, or failure reason..."
             className={`${inputBaseClass} pl-9`}
           />
         </div>
@@ -2241,9 +2272,9 @@ export function DeadLetterQueueView({
           value={endpointFilter}
           onChange={(e) => setEndpointFilter(e.target.value)}
           aria-label="Filter DLQ by endpoint"
-          className={`${inputBaseClass} w-full sm:w-52`}
+          className={`${inputBaseClass} w-full sm:w-48`}
         >
-          <option value="">All Endpoints</option>
+          <option value="">All endpoints</option>
           {endpoints.map((ep) => (
             <option key={ep.id} value={ep.id}>
               {ep.url}
@@ -2254,8 +2285,8 @@ export function DeadLetterQueueView({
           type="text"
           value={eventTypeFilter}
           onChange={(e) => setEventTypeFilter(e.target.value)}
-          placeholder="Event type..."
-          className={`${inputBaseClass} font-mono w-full sm:w-40`}
+          placeholder="Event type"
+          className={`${inputBaseClass} font-mono w-full sm:w-36`}
         />
         <SegmentedControl
           value={recoveryFilter}
@@ -2264,7 +2295,7 @@ export function DeadLetterQueueView({
             { value: 'in_dlq', label: 'In DLQ' },
             { value: 'replaying', label: 'Replaying' },
             { value: 'recovered', label: 'Recovered' },
-            { value: 're_failed', label: 'Re-Failed' },
+            { value: 're_failed', label: 'Re-failed' },
             { value: 'all', label: 'All' },
           ]}
         />
@@ -2272,17 +2303,17 @@ export function DeadLetterQueueView({
 
       <Card className="overflow-hidden">
         {loading ? (
-          <SkeletonRows rows={4} cols={7} />
+          <SkeletonRows rows={4} cols={6} />
         ) : items.length === 0 ? (
           <EmptyState
             icon={AlertOctagon}
-            title={recoveryFilter === 'in_dlq' ? 'Dead Letter Queue is clear' : 'No matching DLQ history'}
-            description="Deliveries that exhaust retries or encounter permanent errors appear here with full recovery tracking."
+            title={recoveryFilter === 'in_dlq' ? 'DLQ is clear' : 'No matching entries'}
+            description="Deliveries that exhaust retries or hit permanent errors appear here."
           />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="text-xs text-[#71717A] dark:text-[#A1A1AA] border-b border-[#E4E4E7] dark:border-[#27272A] bg-[#FAFAFA] dark:bg-[#101014]">
+              <thead className="text-xs text-[#71717A] border-b border-[#E4E4E7] dark:border-[#27272A]">
                 <tr>
                   <th className="py-2.5 px-5 w-8">
                     <input
@@ -2294,16 +2325,14 @@ export function DeadLetterQueueView({
                       onChange={(e) =>
                         setSelected(e.target.checked ? replayableItems.map((i) => i.id) : [])
                       }
-                      className="accent-[#8B5CF6]"
+                      className="accent-[#09090B] dark:accent-[#FAFAFA]"
                     />
                   </th>
                   <th className="py-2.5 px-4 font-medium">Delivery</th>
-                  <th className="py-2.5 px-4 font-medium">Event Type</th>
                   <th className="py-2.5 px-4 font-medium">Endpoint</th>
-                  <th className="py-2.5 px-4 font-medium">Failure Reason</th>
-                  <th className="py-2.5 px-4 font-medium">Recovery State</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Attempts</th>
-                  <th className="py-2.5 px-4 font-medium">Updated</th>
+                  <th className="py-2.5 px-4 font-medium">Failure reason</th>
+                  <th className="py-2.5 px-4 font-medium">State</th>
+                  <th className="py-2.5 px-4 font-medium text-right">Updated</th>
                   <th className="py-2.5 px-5 font-medium text-right">Action</th>
                 </tr>
               </thead>
@@ -2316,61 +2345,55 @@ export function DeadLetterQueueView({
                         ? 'in_dlq'
                         : item.status;
                   const canReplayRow = canReplay && item.status === 'dlq';
+                  const updatedAt = item.dlqRecoveredAt || item.dlqEnteredAt || item.updatedAt;
                   return (
                     <tr
                       key={item.id}
-                      className="hover:bg-[#F4F4F5]/70 dark:hover:bg-[#1C1C22]/60 transition-colors"
+                      onClick={() => onSelectDelivery(item.id)}
+                      className="hover:bg-[#F4F4F5]/60 dark:hover:bg-[#18181B] cursor-pointer transition-colors"
                     >
-                      <td className="py-3 px-5">
+                      <td className="py-3 px-5" onClick={(e) => e.stopPropagation()}>
                         <input
                           type="checkbox"
                           disabled={!canReplayRow}
                           aria-label={`Select delivery ${item.id}`}
                           checked={selected.includes(item.id)}
                           onChange={() => toggleSelect(item.id)}
-                          className="accent-[#8B5CF6] disabled:opacity-40"
+                          className="accent-[#09090B] dark:accent-[#FAFAFA] disabled:opacity-40"
                         />
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
-                        <button
-                          type="button"
-                          onClick={() => onSelectDelivery(item.id)}
-                          className="font-mono text-xs text-[#8B5CF6] hover:underline cursor-pointer"
-                        >
-                          {item.id}
-                        </button>
+                        <div className="font-mono text-xs text-[#09090B] dark:text-[#FAFAFA]">
+                          {item.eventType}
+                        </div>
+                        <div className="font-mono text-[11px] text-[#71717A]" title={item.id}>
+                          {truncateId(item.id)}
+                        </div>
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs text-[#09090B] dark:text-[#FAFAFA] whitespace-nowrap">
-                        {item.eventType}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-xs text-[#52525B] dark:text-[#A1A1AA] max-w-[180px] truncate">
+                      <td className="py-3 px-4 font-mono text-xs text-[#52525B] dark:text-[#A1A1AA] max-w-[190px] truncate">
                         {endpointUrlById.get(item.endpointId) || item.endpointId}
                       </td>
-                      <td className="py-3 px-4 text-xs text-[#EF4444] max-w-[220px] truncate">
+                      <td className="py-3 px-4 text-xs text-[#DC2626] dark:text-[#F87171] max-w-[220px] truncate">
                         {item.dlqReason || item.lastError || 'Exhausted retries'}
                       </td>
                       <td className="py-3 px-4 whitespace-nowrap">
                         <StatusText status={recStatus} />
-                        {(item.dlqReplayCount || 0) > 0 && (
-                          <div className="text-[11px] font-mono text-[#71717A] mt-0.5">
-                            Replays: {item.dlqReplayCount}
-                          </div>
-                        )}
+                        <div className="text-[11px] font-mono text-[#71717A] mt-0.5">
+                          {item.attemptCount} att{(item.dlqReplayCount || 0) > 0 ? ` · ${item.dlqReplayCount} replay` : ''}
+                        </div>
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs tabular-nums text-right text-[#52525B] dark:text-[#A1A1AA]">
-                        {item.attemptCount}
+                      <td
+                        className="py-3 px-4 font-mono text-xs text-[#71717A] text-right whitespace-nowrap"
+                        title={formatFullTimestamp(updatedAt)}
+                      >
+                        {formatRelativeTime(updatedAt)}
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs text-[#71717A] dark:text-[#A1A1AA] whitespace-nowrap">
-                        {new Date(
-                          item.dlqRecoveredAt || item.dlqEnteredAt || item.updatedAt
-                        ).toLocaleString()}
-                      </td>
-                      <td className="py-3 px-5 text-right whitespace-nowrap">
+                      <td className="py-3 px-5 text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                         {canReplayRow ? (
                           <button
                             type="button"
                             onClick={() => void handleSingleReplay(item.id)}
-                            className="text-xs font-medium text-[#8B5CF6] hover:underline cursor-pointer"
+                            className="text-xs font-medium text-[#09090B] dark:text-[#FAFAFA] hover:underline cursor-pointer"
                           >
                             Replay
                           </button>
@@ -2378,7 +2401,7 @@ export function DeadLetterQueueView({
                           <button
                             type="button"
                             onClick={() => onSelectDelivery(item.id)}
-                            className="text-xs font-medium text-[#52525B] dark:text-[#A1A1AA] hover:underline cursor-pointer"
+                            className="text-xs font-medium text-[#71717A] hover:text-[#09090B] dark:hover:text-[#FAFAFA] cursor-pointer"
                           >
                             Inspect
                           </button>
@@ -2396,21 +2419,22 @@ export function DeadLetterQueueView({
       {nextCursor && (
         <div className="flex justify-center">
           <Button type="button" variant="secondary" size="sm" onClick={() => void load(nextCursor)}>
-            Load More DLQ Entries
+            Load more
           </Button>
         </div>
       )}
 
-      {/* DLQ Retention & Safe Cleanup */}
-      <Card>
-        <CardHeader
-          title="DLQ Retention & Expiration Cleanup"
-          description="Prunes only expired unresolved DLQ deliveries older than your retention window while preserving events and recovered deliveries"
-        />
-        <div className="p-5 flex flex-wrap items-end justify-between gap-4">
-          <form onSubmit={(e) => void handleSaveRetention(e)} className="flex flex-wrap items-end gap-3">
-            <div>
-              <FieldLabel htmlFor="dlq-retention-days">Retention Period (Days)</FieldLabel>
+      {/* Retention Policy Modal */}
+      <Modal
+        open={retentionModalOpen}
+        title="DLQ retention policy"
+        description="Unresolved DLQ entries older than the retention window can be purged without affecting events or recovered deliveries."
+        onClose={() => setRetentionModalOpen(false)}
+      >
+        <div className="space-y-5">
+          <form onSubmit={(e) => void handleSaveRetention(e)} className="flex items-end gap-3">
+            <div className="flex-1">
+              <FieldLabel htmlFor="dlq-retention-days">Retention period (days)</FieldLabel>
               <input
                 id="dlq-retention-days"
                 type="number"
@@ -2419,36 +2443,41 @@ export function DeadLetterQueueView({
                 disabled={!canManagePolicy || savingRetention}
                 value={retentionInput}
                 onChange={(e) => setRetentionInput(e.target.value)}
-                className={`${inputBaseClass} font-mono w-32`}
+                className={`${inputBaseClass} font-mono`}
               />
             </div>
             {canManagePolicy && (
-              <Button type="submit" variant="secondary" disabled={savingRetention}>
-                {savingRetention ? 'Saving...' : 'Save Retention'}
+              <Button type="submit" variant="primary" disabled={savingRetention}>
+                {savingRetention ? 'Saving...' : 'Save'}
               </Button>
             )}
           </form>
 
           {canManagePolicy && (
-            <Button
-              type="button"
-              variant="danger"
-              size="sm"
-              onClick={() => setCleanupConfirmOpen(true)}
-            >
-              Purge Expired DLQ (&gt;{summary.retentionDays}d)
-            </Button>
-          )}
+            <div className="pt-4 border-t border-[#E4E4E7] dark:border-[#27272A] flex items-center justify-between gap-4">
+              <p className="text-xs text-[#71717A]">
+                Remove expired unresolved items older than {summary.retentionDays} days.
+              </p>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                onClick={() => setCleanupConfirmOpen(true)}
+              >
+                Purge expired
+              </Button>
+            </div>
+        )}
         </div>
-      </Card>
+      </Modal>
 
       <ConfirmModal
         open={bulkConfirmOpen}
-        title="Confirm bulk DLQ replay?"
-        description={`This will atomically claim and re-queue ${
+        title="Replay DLQ deliveries?"
+        description={`Re-queue ${
           selected.length > 0 ? selected.length : Math.min(50, replayableItems.length)
-        } DLQ deliveries through the outbox and create an audit log entry.`}
-        confirmLabel="Replay Deliveries"
+        } DLQ deliveries for delivery?`}
+        confirmLabel="Replay"
         onConfirm={() => void handleBulkReplay()}
         onCancel={() => setBulkConfirmOpen(false)}
       />
@@ -2456,8 +2485,8 @@ export function DeadLetterQueueView({
       <ConfirmModal
         open={cleanupConfirmOpen}
         title="Purge expired DLQ deliveries?"
-        description={`Only unresolved DLQ entries older than ${summary.retentionDays} days (plus their attempt logs) will be deleted. Events and recovered deliveries are preserved.`}
-        confirmLabel="Run Safe Cleanup"
+        description={`Only unresolved DLQ entries older than ${summary.retentionDays} days will be deleted. Events and recovered deliveries are preserved.`}
+        confirmLabel="Purge expired"
         danger
         busy={cleaningUp}
         onConfirm={() => void handleRunCleanup()}

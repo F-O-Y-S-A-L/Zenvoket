@@ -1,5 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import nodemailer, { type Transporter } from 'nodemailer';
+import { extractEmailAddress, isGmailSmtpHost } from '@zenvoket/config';
 import { AppConfigService } from '../../config/app-config.service.js';
 
 export interface CapturedEmail {
@@ -19,6 +20,26 @@ function escapeHtml(raw: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+const DEFAULT_PLACEHOLDER_FROM = 'no-reply@zenvoket.dev';
+
+function sanitizeSmtpResponse(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/token=[^&\s]+/gi, 'token=[REDACTED]')
+    .replace(/https?:\/\/\S+\/reset-password\S*/gi, '[REDACTED_URL]')
+    .trim();
+  if (!normalized) return null;
+  return normalized.slice(0, 200);
+}
+
+function getEmailDomain(address: string | null): string | null {
+  if (!address) return null;
+  const atIndex = address.lastIndexOf('@');
+  if (atIndex === -1 || atIndex === address.length - 1) return null;
+  return address.slice(atIndex + 1).toLowerCase();
 }
 
 export function renderRegistrationOtpEmail(params: {
@@ -428,6 +449,44 @@ export class EmailService {
     }
   }
 
+  private resolveEffectiveSender(): string {
+    const configuredFrom = this.config.emailFrom.trim();
+    const isGmail = isGmailSmtpHost(this.config.smtpHost);
+    const smtpUserEmail = extractEmailAddress(this.config.smtpUser);
+
+    if (!isGmail || !smtpUserEmail) {
+      return configuredFrom;
+    }
+
+    const fromEmail = extractEmailAddress(configuredFrom);
+    if (!fromEmail || fromEmail === DEFAULT_PLACEHOLDER_FROM) {
+      this.config.logger.warn(
+        {
+          stage: 'smtp_send',
+          smtpHost: this.config.smtpHost,
+          reason: 'default_sender_aligned_to_gmail_account',
+        },
+        'EMAIL_FROM used placeholder sender with Gmail SMTP; using authenticated Gmail account address'
+      );
+      return `Zenvoket <${smtpUserEmail}>`;
+    }
+
+    if (fromEmail !== smtpUserEmail) {
+      this.config.logger.warn(
+        {
+          stage: 'smtp_send',
+          smtpHost: this.config.smtpHost,
+          fromDomain: getEmailDomain(fromEmail),
+          smtpUserDomain: getEmailDomain(smtpUserEmail),
+          matchesAuthenticatedAccount: false,
+        },
+        'EMAIL_FROM differs from authenticated Gmail account; ensure it is a verified Gmail Send-As alias'
+      );
+    }
+
+    return configuredFrom;
+  }
+
   async sendPasswordResetEmail(params: {
     to: string;
     name: string;
@@ -441,16 +500,79 @@ export class EmailService {
       expiryMinutes,
     });
 
+    const senderFrom = this.resolveEffectiveSender();
     const transporter = this.getTransporter();
-    await transporter.sendMail({
-      from: this.config.emailFrom,
+    const info = await transporter.sendMail({
+      from: senderFrom,
       to: params.to,
       subject: rendered.subject,
       text: rendered.text,
       html: rendered.html,
     });
 
+    const messageId =
+      info && typeof info === 'object' && 'messageId' in info && typeof info.messageId === 'string'
+        ? info.messageId
+        : null;
+
     if (!this.config.smtpHost && !this.config.isProd) {
+      const hasExplicitRecipientLists =
+        info &&
+        typeof info === 'object' &&
+        (Array.isArray((info as { accepted?: unknown }).accepted) ||
+          Array.isArray((info as { rejected?: unknown }).rejected));
+
+      if (hasExplicitRecipientLists) {
+        const target = params.to.toLowerCase().trim();
+        const acceptedRaw = (info as { accepted?: unknown[] }).accepted;
+        const rejectedRaw = (info as { rejected?: unknown[] }).rejected;
+        const accepted = Array.isArray(acceptedRaw)
+          ? acceptedRaw.map((entry) => String(entry).toLowerCase().trim())
+          : [];
+        const rejected = Array.isArray(rejectedRaw)
+          ? rejectedRaw.map((entry) => String(entry).toLowerCase().trim())
+          : [];
+        const response = sanitizeSmtpResponse((info as { response?: unknown }).response);
+
+        if (rejected.includes(target) || rejected.length > 0 || !accepted.includes(target)) {
+          this.config.logger.error(
+            {
+              stage: 'smtp_send',
+              messageId,
+              acceptedCount: accepted.length,
+              rejectedCount: rejected.length,
+              response,
+            },
+            'Password reset email rejected by mail transport'
+          );
+          throw new Error(
+            `Password reset email recipient was rejected (accepted=${accepted.length}, rejected=${rejected.length})`
+          );
+        }
+
+        capturedOutbox.unshift({
+          to: target,
+          subject: rendered.subject,
+          text: rendered.text,
+          html: rendered.html,
+          sentAt: new Date().toISOString(),
+        });
+        if (capturedOutbox.length > 200) {
+          capturedOutbox.length = 200;
+        }
+        this.config.logger.info(
+          {
+            stage: 'smtp_send',
+            messageId,
+            acceptedCount: accepted.length,
+            rejectedCount: rejected.length,
+            response,
+          },
+          'Password reset email accepted by non-production transport'
+        );
+        return;
+      }
+
       capturedOutbox.unshift({
         to: params.to.toLowerCase().trim(),
         subject: rendered.subject,
@@ -462,12 +584,60 @@ export class EmailService {
         capturedOutbox.length = 200;
       }
       this.config.logger.info(
-        { to: params.to },
+        {
+          stage: 'smtp_send',
+          transport: 'json',
+          messageId,
+          acceptedCount: 1,
+          rejectedCount: 0,
+        },
         'Password reset email queued via non-production transport'
       );
-    } else {
-      this.config.logger.info({ to: params.to }, 'Password reset email dispatched via SMTP');
+      return;
     }
+
+    const target = params.to.toLowerCase().trim();
+    const acceptedRaw =
+      info && typeof info === 'object' ? (info as { accepted?: unknown[] }).accepted : undefined;
+    const rejectedRaw =
+      info && typeof info === 'object' ? (info as { rejected?: unknown[] }).rejected : undefined;
+    const accepted = Array.isArray(acceptedRaw)
+      ? acceptedRaw.map((entry) => String(entry).toLowerCase().trim())
+      : [];
+    const rejected = Array.isArray(rejectedRaw)
+      ? rejectedRaw.map((entry) => String(entry).toLowerCase().trim())
+      : [];
+    const response =
+      info && typeof info === 'object'
+        ? sanitizeSmtpResponse((info as { response?: unknown }).response)
+        : null;
+
+    if (rejected.includes(target) || rejected.length > 0 || !accepted.includes(target)) {
+      this.config.logger.error(
+        {
+          stage: 'smtp_send',
+          messageId,
+          acceptedCount: accepted.length,
+          rejectedCount: rejected.length,
+          response,
+        },
+        'Password reset email rejected by SMTP server'
+      );
+      throw new Error(
+        `SMTP server did not accept password reset recipient (accepted=${accepted.length}, rejected=${rejected.length})`
+      );
+    }
+
+    this.config.logger.info(
+      {
+        stage: 'smtp_send',
+        messageId,
+        acceptedCount: accepted.length,
+        rejectedCount: rejected.length,
+        response,
+      },
+      'Password reset email accepted by SMTP server'
+    );
   }
 
   async sendAlertNotificationEmail(params: {
