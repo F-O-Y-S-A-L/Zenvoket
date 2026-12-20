@@ -47,7 +47,7 @@ services:
     build:
       context: .
       dockerfile: infrastructure/docker/Dockerfile.api
-    command: ["node", "scripts/dist/migrate.js"]
+    command: ["./node_modules/.bin/tsx", "scripts/migrate.ts"]
     env_file:
       - path: .env
         required: false

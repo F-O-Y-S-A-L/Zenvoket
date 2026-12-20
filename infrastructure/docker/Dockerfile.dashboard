@@ -1,23 +1,51 @@
+
 FROM node:22-alpine AS builder
+
 WORKDIR /app
 
-RUN npm install --global npm@11.19.1
+RUN npm install --global npm@10.9.9
+
+# Root workspace manifests
 COPY package.json package-lock.json tsconfig.base.json ./
+
+# Workspace package manifests
 COPY packages/config/package.json packages/config/
 COPY packages/shared/package.json packages/shared/
 COPY packages/sdk-node/package.json packages/sdk-node/
 COPY apps/api/package.json apps/api/
 COPY apps/worker/package.json apps/worker/
 COPY apps/outbox-dispatcher/package.json apps/outbox-dispatcher/
-COPY apps/dashboard-nuxt/package.json apps/dashboard-nuxt/
-RUN npm ci
-COPY apps/dashboard-nuxt/ apps/dashboard-nuxt/
-RUN npm --workspace=@zenvoket/dashboard run build
+COPY apps/dashboard-react/package.json apps/dashboard-react/
 
-FROM node:22-alpine AS runner
-WORKDIR /app
-RUN addgroup -S zenvoket && adduser -S zenvoket -G zenvoket
-USER zenvoket
-COPY --from=builder /app/apps/dashboard-nuxt/.output ./.output
+# Install dependencies
+RUN npm ci
+
+# Copy build configuration and source
+COPY vite.config.ts tsconfig.json ./
+COPY packages/ packages/
+COPY apps/dashboard-react/ apps/dashboard-react/
+
+# Build internal packages and React dashboard
+RUN npm run build:packages
+RUN npm --workspace=@zenvoket/dashboard-react run build
+
+
+# Production static server
+FROM nginx:1.27-alpine AS runner
+
+RUN rm /etc/nginx/conf.d/default.conf && \
+    printf 'server {\n\
+    listen 3000;\n\
+    server_name _;\n\
+    root /usr/share/nginx/html;\n\
+    index index.html;\n\
+    location / {\n\
+        try_files $uri $uri/ /index.html;\n\
+    }\n\
+}\n' > /etc/nginx/conf.d/default.conf
+
+COPY --from=builder /app/dist/ /usr/share/nginx/html/
+
 EXPOSE 3000
-CMD ["node", ".output/server/index.mjs"]
+
+CMD ["nginx", "-g", "daemon off;"]

@@ -4,6 +4,7 @@ COPY package.json tsconfig.base.json ./
 COPY packages/config/package.json packages/config/
 COPY packages/shared/package.json packages/shared/
 COPY packages/sdk-node/package.json packages/sdk-node/
+COPY scripts/ scripts/
 COPY apps/api/package.json apps/api/
 COPY apps/worker/package.json apps/worker/
 COPY apps/outbox-dispatcher/package.json apps/outbox-dispatcher/
@@ -27,5 +28,6 @@ COPY --from=builder /app/packages ./packages
 COPY --from=builder /app/apps/api/dist ./apps/api/dist
 COPY --from=builder /app/apps/api/node_modules ./apps/api/node_modules
 COPY --from=builder /app/apps/api/package.json ./apps/api/
+COPY --from=builder /app/scripts ./scripts
 EXPOSE 4000
 CMD ["node", "apps/api/dist/main.js"]
