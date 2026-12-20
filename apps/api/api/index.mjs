@@ -130,12 +130,51 @@ function resolveRuntimeRoleFlags(env = process.env) {
     enableOutbox
   };
 }
+function isGmailSmtpHost(host) {
+  return /(^|\.)gmail\.com$|(^|\.)googlemail\.com$/i.test(host.trim());
+}
+function extractEmailAddress(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const angleMatch = trimmed.match(/<([^<>]+)>/);
+  const candidate = (angleMatch ? angleMatch[1] : trimmed).trim().toLowerCase();
+  if (!/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(candidate)) {
+    return null;
+  }
+  return candidate;
+}
+function validateOriginUrl(raw, label) {
+  const cleaned = raw.trim().replace(/\/+$/, "");
+  if (!cleaned) {
+    throw new Error(`${label} cannot be empty`);
+  }
+  if (cleaned === "*" || cleaned.includes("*")) {
+    throw new Error(`Invalid ${label}: wildcard origins are not allowed`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new Error(`Invalid ${label}: "${cleaned}" must be a valid http:// or https:// URL`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error(`Invalid ${label}: "${cleaned}" must use http:// or https:// protocol`);
+  }
+  if (!parsed.hostname) {
+    throw new Error(`Invalid ${label}: "${cleaned}" must include a valid hostname`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error(`Invalid ${label}: credentials are not allowed in origin URLs`);
+  }
+  return parsed.origin;
+}
 function normalizeExactOrigin(raw) {
   const cleaned = raw.trim().replace(/\/+$/, "");
   if (!cleaned || cleaned === "*" || cleaned.includes("*")) return null;
   try {
     const parsed = new URL(cleaned);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
     return parsed.origin;
   } catch {
     return null;
@@ -175,19 +214,37 @@ function loadConfig(env = process.env) {
       throw new Error("Missing required production environment variable: MONGODB_URI");
     }
   }
-  const rawPublic = (env.PUBLIC_URL || env.APP_URL || "").trim().replace(/\/+$/, "");
+  const rawAppUrl = (env.APP_URL || "").trim().replace(/\/+$/, "");
+  const rawPublicUrl = (env.PUBLIC_URL || "").trim().replace(/\/+$/, "");
+  if (rawAppUrl) validateOriginUrl(rawAppUrl, "APP_URL");
+  if (rawPublicUrl) validateOriginUrl(rawPublicUrl, "PUBLIC_URL");
+  const rawPublic = rawPublicUrl || rawAppUrl;
   const vercelUrl = env.VERCEL_URL?.trim() ? `https://${env.VERCEL_URL.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "")}` : "";
+  if (vercelUrl) validateOriginUrl(vercelUrl, "VERCEL_URL");
   const publicUrl = rawPublic || vercelUrl || (isProd ? "" : `http://localhost:${port}`);
   const appUrl = publicUrl;
   const rawFrontend = (env.FRONTEND_URL || "").trim().replace(/\/+$/, "");
+  if (rawFrontend) validateOriginUrl(rawFrontend, "FRONTEND_URL");
   const frontendUrl = rawFrontend || publicUrl;
   const rawMongoUri = env.MONGODB_URI?.trim() || "";
+  const rawTrustedOrigins = env.TRUSTED_ORIGINS?.trim() || "";
+  if (rawTrustedOrigins) {
+    for (const entry of rawTrustedOrigins.split(",")) {
+      const trimmedEntry = entry.trim();
+      if (trimmedEntry) {
+        validateOriginUrl(trimmedEntry, "TRUSTED_ORIGINS");
+      }
+    }
+  }
   const smtpHost = env.SMTP_HOST?.trim() || "";
   const smtpUser = env.SMTP_USER?.trim() || "";
   const smtpPass = env.SMTP_PASS?.trim() || "";
   if (smtpHost && (smtpUser && !smtpPass || !smtpUser && smtpPass)) {
     throw new Error("SMTP_USER and SMTP_PASS must both be configured when authenticating with SMTP");
   }
+  const explicitEmailFrom = env.EMAIL_FROM?.trim() || "";
+  const gmailUserAddress = isGmailSmtpHost(smtpHost) ? extractEmailAddress(smtpUser) : null;
+  const emailFrom = explicitEmailFrom || (gmailUserAddress ? `Zenvoket <${gmailUserAddress}>` : "Zenvoket <no-reply@zenvoket.dev>");
   const corsOrigins = parseCorsOrigins(env.CORS_ORIGINS, publicUrl);
   const trustedOrigins = parseOriginList(env.TRUSTED_ORIGINS, [
     ...corsOrigins,
@@ -240,7 +297,7 @@ function loadConfig(env = process.env) {
     smtpSecure: env.SMTP_SECURE === "true",
     smtpUser,
     smtpPass,
-    emailFrom: env.EMAIL_FROM?.trim() || "Zenvoket <no-reply@zenvoket.dev>",
+    emailFrom,
     otpExpiryMinutes: positiveInt(env.OTP_EXPIRY_MINUTES, 10),
     otpMaxAttempts: positiveInt(env.OTP_MAX_ATTEMPTS, 5),
     otpResendCooldownSeconds: positiveInt(env.OTP_RESEND_COOLDOWN_SECONDS, 60),
@@ -249,7 +306,7 @@ function loadConfig(env = process.env) {
     githubClientId: env.GITHUB_CLIENT_ID?.trim() || "",
     githubClientSecret: env.GITHUB_CLIENT_SECRET?.trim() || "",
     serveFrontend: env.SERVE_FRONTEND === "true",
-    disableDiskStore: env.Zenvoket_DISABLE_DISK_STORE === "true",
+    disableDiskStore: env.ZENVOKET_DISABLE_DISK_STORE === "true",
     enableSwagger: env.ENABLE_SWAGGER === "true",
     enableSourceExport,
     sourceExportToken
@@ -265,7 +322,7 @@ var init_src = __esm({
 
 // apps/api/src/config/app-config.service.ts
 import { Injectable } from "@nestjs/common";
-import pino from "pino";
+import { pino } from "pino";
 var AppConfigService;
 var init_app_config_service = __esm({
   "apps/api/src/config/app-config.service.ts"() {
@@ -323,14 +380,18 @@ var init_app_config_service = __esm({
       }
       get appUrl() {
         const dyn = (process.env.APP_URL || process.env.PUBLIC_URL || "").trim().replace(/\/+$/, "");
-        return dyn || this.cfg.publicUrl || `http://localhost:${this.cfg.port}`;
+        if (dyn) return dyn;
+        if (this.cfg.publicUrl) return this.cfg.publicUrl;
+        return this.isProd ? "" : `http://localhost:${this.cfg.port}`;
       }
       get publicUrl() {
         return this.appUrl;
       }
       get frontendUrl() {
         const dyn = (process.env.FRONTEND_URL || "").trim().replace(/\/+$/, "");
-        return dyn || this.cfg.frontendUrl || this.appUrl;
+        if (dyn) return dyn;
+        if (this.cfg.frontendUrl) return this.cfg.frontendUrl;
+        return this.isProd ? "" : this.appUrl;
       }
       get corsOrigins() {
         return parseOriginList(process.env.CORS_ORIGINS, [
@@ -482,7 +543,7 @@ var init_app_config_service = __esm({
         return process.env.SERVE_FRONTEND === "true" || this.cfg.serveFrontend;
       }
       get disableDiskStore() {
-        return process.env.Zenvoket_DISABLE_DISK_STORE === "true" || this.cfg.disableDiskStore;
+        return process.env.HOOKRELAY_DISABLE_DISK_STORE === "true" || this.cfg.disableDiskStore;
       }
       get enableSwagger() {
         return process.env.ENABLE_SWAGGER === "true" || this.cfg.enableSwagger;
@@ -7909,12 +7970,26 @@ init_database_service();
 import { Inject as Inject8, Injectable as Injectable8 } from "@nestjs/common";
 
 // apps/api/src/infrastructure/mail/email.service.ts
+init_src();
 init_app_config_service();
 import { Inject as Inject7, Injectable as Injectable7 } from "@nestjs/common";
 import nodemailer from "nodemailer";
 var capturedOutbox = [];
 function escapeHtml(raw) {
   return raw.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+var DEFAULT_PLACEHOLDER_FROM = "no-reply@zenvoket.dev";
+function sanitizeSmtpResponse(raw) {
+  if (typeof raw !== "string") return null;
+  const normalized = raw.replace(/[\r\n\t]+/g, " ").replace(/token=[^&\s]+/gi, "token=[REDACTED]").replace(/https?:\/\/\S+\/reset-password\S*/gi, "[REDACTED_URL]").trim();
+  if (!normalized) return null;
+  return normalized.slice(0, 200);
+}
+function getEmailDomain(address) {
+  if (!address) return null;
+  const atIndex = address.lastIndexOf("@");
+  if (atIndex === -1 || atIndex === address.length - 1) return null;
+  return address.slice(atIndex + 1).toLowerCase();
 }
 function renderRegistrationOtpEmail(params) {
   const safeName = escapeHtml(params.name.trim() || "there");
@@ -8243,6 +8318,39 @@ var EmailService = class {
       this.config.logger.info({ to: params.to }, "Registration OTP email dispatched via SMTP");
     }
   }
+  resolveEffectiveSender() {
+    const configuredFrom = this.config.emailFrom.trim();
+    const isGmail = isGmailSmtpHost(this.config.smtpHost);
+    const smtpUserEmail = extractEmailAddress(this.config.smtpUser);
+    if (!isGmail || !smtpUserEmail) {
+      return configuredFrom;
+    }
+    const fromEmail = extractEmailAddress(configuredFrom);
+    if (!fromEmail || fromEmail === DEFAULT_PLACEHOLDER_FROM) {
+      this.config.logger.warn(
+        {
+          stage: "smtp_send",
+          smtpHost: this.config.smtpHost,
+          reason: "default_sender_aligned_to_gmail_account"
+        },
+        "EMAIL_FROM used placeholder sender with Gmail SMTP; using authenticated Gmail account address"
+      );
+      return `Zenvoket <${smtpUserEmail}>`;
+    }
+    if (fromEmail !== smtpUserEmail) {
+      this.config.logger.warn(
+        {
+          stage: "smtp_send",
+          smtpHost: this.config.smtpHost,
+          fromDomain: getEmailDomain(fromEmail),
+          smtpUserDomain: getEmailDomain(smtpUserEmail),
+          matchesAuthenticatedAccount: false
+        },
+        "EMAIL_FROM differs from authenticated Gmail account; ensure it is a verified Gmail Send-As alias"
+      );
+    }
+    return configuredFrom;
+  }
   async sendPasswordResetEmail(params) {
     const expiryMinutes = params.expiryMinutes ?? 60;
     const rendered = renderPasswordResetEmail({
@@ -8250,15 +8358,62 @@ var EmailService = class {
       resetUrl: params.resetUrl,
       expiryMinutes
     });
+    const senderFrom = this.resolveEffectiveSender();
     const transporter = this.getTransporter();
-    await transporter.sendMail({
-      from: this.config.emailFrom,
+    const info = await transporter.sendMail({
+      from: senderFrom,
       to: params.to,
       subject: rendered.subject,
       text: rendered.text,
       html: rendered.html
     });
+    const messageId = info && typeof info === "object" && "messageId" in info && typeof info.messageId === "string" ? info.messageId : null;
     if (!this.config.smtpHost && !this.config.isProd) {
+      const hasExplicitRecipientLists = info && typeof info === "object" && (Array.isArray(info.accepted) || Array.isArray(info.rejected));
+      if (hasExplicitRecipientLists) {
+        const target2 = params.to.toLowerCase().trim();
+        const acceptedRaw2 = info.accepted;
+        const rejectedRaw2 = info.rejected;
+        const accepted2 = Array.isArray(acceptedRaw2) ? acceptedRaw2.map((entry) => String(entry).toLowerCase().trim()) : [];
+        const rejected2 = Array.isArray(rejectedRaw2) ? rejectedRaw2.map((entry) => String(entry).toLowerCase().trim()) : [];
+        const response2 = sanitizeSmtpResponse(info.response);
+        if (rejected2.includes(target2) || rejected2.length > 0 || !accepted2.includes(target2)) {
+          this.config.logger.error(
+            {
+              stage: "smtp_send",
+              messageId,
+              acceptedCount: accepted2.length,
+              rejectedCount: rejected2.length,
+              response: response2
+            },
+            "Password reset email rejected by mail transport"
+          );
+          throw new Error(
+            `Password reset email recipient was rejected (accepted=${accepted2.length}, rejected=${rejected2.length})`
+          );
+        }
+        capturedOutbox.unshift({
+          to: target2,
+          subject: rendered.subject,
+          text: rendered.text,
+          html: rendered.html,
+          sentAt: (/* @__PURE__ */ new Date()).toISOString()
+        });
+        if (capturedOutbox.length > 200) {
+          capturedOutbox.length = 200;
+        }
+        this.config.logger.info(
+          {
+            stage: "smtp_send",
+            messageId,
+            acceptedCount: accepted2.length,
+            rejectedCount: rejected2.length,
+            response: response2
+          },
+          "Password reset email accepted by non-production transport"
+        );
+        return;
+      }
       capturedOutbox.unshift({
         to: params.to.toLowerCase().trim(),
         subject: rendered.subject,
@@ -8270,12 +8425,48 @@ var EmailService = class {
         capturedOutbox.length = 200;
       }
       this.config.logger.info(
-        { to: params.to },
+        {
+          stage: "smtp_send",
+          transport: "json",
+          messageId,
+          acceptedCount: 1,
+          rejectedCount: 0
+        },
         "Password reset email queued via non-production transport"
       );
-    } else {
-      this.config.logger.info({ to: params.to }, "Password reset email dispatched via SMTP");
+      return;
     }
+    const target = params.to.toLowerCase().trim();
+    const acceptedRaw = info && typeof info === "object" ? info.accepted : void 0;
+    const rejectedRaw = info && typeof info === "object" ? info.rejected : void 0;
+    const accepted = Array.isArray(acceptedRaw) ? acceptedRaw.map((entry) => String(entry).toLowerCase().trim()) : [];
+    const rejected = Array.isArray(rejectedRaw) ? rejectedRaw.map((entry) => String(entry).toLowerCase().trim()) : [];
+    const response = info && typeof info === "object" ? sanitizeSmtpResponse(info.response) : null;
+    if (rejected.includes(target) || rejected.length > 0 || !accepted.includes(target)) {
+      this.config.logger.error(
+        {
+          stage: "smtp_send",
+          messageId,
+          acceptedCount: accepted.length,
+          rejectedCount: rejected.length,
+          response
+        },
+        "Password reset email rejected by SMTP server"
+      );
+      throw new Error(
+        `SMTP server did not accept password reset recipient (accepted=${accepted.length}, rejected=${rejected.length})`
+      );
+    }
+    this.config.logger.info(
+      {
+        stage: "smtp_send",
+        messageId,
+        acceptedCount: accepted.length,
+        rejectedCount: rejected.length,
+        response
+      },
+      "Password reset email accepted by SMTP server"
+    );
   }
   async sendAlertNotificationEmail(params) {
     const rendered = renderAlertNotificationEmail(params);
@@ -11965,6 +12156,7 @@ init_errors();
 init_app_config_service();
 
 // apps/api/src/modules/auth/auth.service.ts
+init_src();
 import crypto10 from "node:crypto";
 import { Inject as Inject18, Injectable as Injectable14 } from "@nestjs/common";
 init_errors();
@@ -12296,43 +12488,83 @@ var AuthService = class {
     };
   }
   resolveFrontendBaseUrl(clientOrigin) {
-    const normalizeValidUrl = (candidate) => {
-      if (!candidate) return null;
+    const tryParseOrigin = (candidate) => {
+      const cleaned = candidate.trim();
+      if (!cleaned || cleaned.includes("*")) return null;
       try {
-        const parsed = new URL(candidate);
+        const parsed = new URL(cleaned);
         if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+        if (!parsed.hostname || parsed.username || parsed.password) return null;
         return parsed.origin;
       } catch {
         return null;
       }
     };
-    const explicitFrontend = normalizeValidUrl((process.env.FRONTEND_URL || "").trim());
-    if (explicitFrontend) {
-      return explicitFrontend;
+    const rawTrustedOrigins = (process.env.TRUSTED_ORIGINS || "").trim();
+    if (rawTrustedOrigins) {
+      for (const entry of rawTrustedOrigins.split(",")) {
+        const trimmedEntry = entry.trim();
+        if (trimmedEntry) {
+          validateOriginUrl(trimmedEntry, "TRUSTED_ORIGINS");
+        }
+      }
+    }
+    const rawFrontend = (process.env.FRONTEND_URL || "").trim();
+    if (rawFrontend) {
+      return validateOriginUrl(rawFrontend, "FRONTEND_URL");
     }
     if (clientOrigin) {
-      const parsedOrigin = normalizeValidUrl(clientOrigin.trim());
+      const parsedOrigin = tryParseOrigin(clientOrigin);
       if (parsedOrigin && this.config.trustedOrigins.includes(parsedOrigin)) {
         return parsedOrigin;
       }
     }
-    const configuredBase = normalizeValidUrl(this.config.frontendUrl);
+    const rawAppUrl = (process.env.APP_URL || "").trim();
+    if (rawAppUrl) {
+      return validateOriginUrl(rawAppUrl, "APP_URL");
+    }
+    const rawPublicUrl = (process.env.PUBLIC_URL || "").trim();
+    if (rawPublicUrl) {
+      return validateOriginUrl(rawPublicUrl, "PUBLIC_URL");
+    }
+    const rawVercelUrl = (process.env.VERCEL_URL || "").trim();
+    if (rawVercelUrl) {
+      return validateOriginUrl(
+        `https://${rawVercelUrl.replace(/^https?:\/\//, "").replace(/\/+$/, "")}`,
+        "VERCEL_URL"
+      );
+    }
+    if (this.config.isProd) {
+      throw new Error(
+        "FRONTEND_URL (or APP_URL / PUBLIC_URL) must be configured as a valid http(s) origin in production for password reset links"
+      );
+    }
+    const configuredBase = this.config.frontendUrl ? validateOriginUrl(this.config.frontendUrl, "FRONTEND_URL") : "";
     if (configuredBase) {
       return configuredBase;
     }
-    if (this.config.isProd) {
-      throw new Error("FRONTEND_URL or APP_URL must be configured in production for password reset links");
-    }
     return `http://localhost:${this.config.port}`;
+  }
+  sanitizePasswordResetError(err, rawToken) {
+    let message = err instanceof Error ? err.message : "Password reset dispatch failed";
+    if (rawToken) {
+      message = message.split(rawToken).join("[REDACTED]");
+    }
+    message = message.replace(/token=[^&\s]+/gi, "token=[REDACTED]").replace(/https?:\/\/\S+\/reset-password\S*/gi, "[REDACTED_URL]").replace(/[\r\n\t]+/g, " ").trim();
+    return message.slice(0, 300) || "Password reset dispatch failed";
   }
   async forgotPassword(dto, clientOrigin) {
     const email = dto.email.toLowerCase().trim();
     const user = await this.db.findUserByEmail(email);
     if (user && user.deletionStatus !== "deleting" && !this.db.isUserRevokedOrDeleting(user.id)) {
+      let stage = "resolve_url";
       let createdTokenId = null;
+      let rawToken = null;
       try {
+        stage = "resolve_url";
         const frontendBaseUrl = this.resolveFrontendBaseUrl(clientOrigin);
-        const rawToken = this.cryptoService.generateSecureToken(32);
+        stage = "db_token";
+        rawToken = this.cryptoService.generateSecureToken(32);
         const tokenHash = this.cryptoService.hashOpaqueToken(rawToken);
         const expiryMinutes = 60;
         const expiresAt = new Date(Date.now() + expiryMinutes * 60 * 1e3).toISOString();
@@ -12344,6 +12576,7 @@ var AuthService = class {
           expiresAt
         );
         createdTokenId = created.id;
+        stage = "smtp_send";
         const resetUrl = `${frontendBaseUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
         await this.emailService.sendPasswordResetEmail({
           to: user.email,
@@ -12355,9 +12588,35 @@ var AuthService = class {
         if (createdTokenId) {
           await this.db.deleteOneTimeTokenById("password_reset", createdTokenId).catch(() => void 0);
         }
+        const safeError = this.sanitizePasswordResetError(err, rawToken);
+        const errorCode = err && typeof err === "object" && "code" in err && typeof err.code === "string" ? err.code : void 0;
         this.config.logger.error(
-          { error: err instanceof Error ? err.message : "Password reset dispatch failed" },
+          {
+            stage,
+            errorName: err instanceof Error ? err.name : "UnknownError",
+            errorCode,
+            error: safeError
+          },
           "Failed to process password reset email delivery"
+        );
+        if (stage === "resolve_url") {
+          throw new ApiDomainError(
+            500,
+            "PasswordResetConfigurationError",
+            this.config.isProd ? "Password reset is temporarily unavailable due to a configuration error." : safeError
+          );
+        }
+        if (stage === "db_token") {
+          throw new ApiDomainError(
+            500,
+            "PasswordResetStorageError",
+            "Unable to create a password reset request right now. Please try again later."
+          );
+        }
+        throw new ApiDomainError(
+          503,
+          "PasswordResetEmailDeliveryError",
+          "Unable to send the password reset email right now. Please try again later."
         );
       }
     }
