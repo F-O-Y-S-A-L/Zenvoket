@@ -46,7 +46,7 @@ export class AppConfigService {
     });
   }
 
-  get env(): HookRelayEnvConfig {
+  get env(): ZenvoketEnvConfig {
     return this.cfg;
   }
 
