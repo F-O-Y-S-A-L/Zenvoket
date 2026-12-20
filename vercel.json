@@ -4,12 +4,18 @@
       "root": ".",
       "framework": "vite",
       "installCommand": "npm install",
-      "buildCommand": "npm run build"
+      "buildCommand": "npm run build",
+      "rewrites": [
+        {
+          "source": "/(.*)",
+          "destination": "/index.html"
+        }
+      ]
     },
     "api": {
       "root": ".",
       "installCommand": "npm install",
-      "buildCommand": "npm run build:packages && node -e \"const fs=require('fs'); for(const p of ['node_modules/@zenvoket/config/package.json','node_modules/@zenvoket/config/dist/index.d.ts','packages/config/dist/index.d.ts']) console.log(p,fs.existsSync(p))\" && npm --workspace=@zenvoket/api run build && npm run build:api:vercel",
+      "buildCommand": "npm run build:packages && npm --workspace=@zenvoket/api run build && npm run build:api:vercel",
       "entrypoint": "apps/api/api/index.mjs"
     }
   },
